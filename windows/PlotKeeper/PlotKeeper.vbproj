@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- PlotKeeper - Small Cemetery Records, for Windows.
+       Visual Basic .NET, WinForms, .NET Framework 4.8 so the same
+       exe runs on Windows 7 SP1, Windows 10 and Windows 11.
+       SDK-style project: opens in Visual Studio 2019/2022.
+       SQLite comes from System.Data.SQLite.Core; its build targets
+       copy the native SQLite.Interop.dll into x86\ and x64\
+       subfolders beside the exe - keep those folders with the exe.
+       Settings live in plain PlotKeeper.cfg beside the exe.
+       No app.config and no .exe.config in the package (Brett's
+       .cfg rule): GenerateSupportedRuntime=false keeps the only
+       thing it carried out; the .NET Framework 4.8 requirement is
+       documented in README and PlotKeeper.cfg.
+       No network code: records stay on this computer. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <RootNamespace></RootNamespace>
+    <AssemblyName>PlotKeeper</AssemblyName>
+    <StartupObject>PlotKeeper.Program</StartupObject>
+    <LangVersion>latest</LangVersion>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionInfer>On</OptionInfer>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <Deterministic>True</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/PlotKeeper</PathMap>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3">
+      <PrivateAssets>All</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="System.Data.SQLite.Core" Version="1.0.119" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="PlotKeeper.cfg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

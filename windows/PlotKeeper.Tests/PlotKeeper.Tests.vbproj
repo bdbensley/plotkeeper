@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Headless core tests. Targets .NET 8 only so they can run on
+       any modern machine (incl. Linux/macOS); the shipped
+       PlotKeeper project itself targets .NET Framework 4.8 for
+       Windows 7-11. Links the exact same Logic.vb / Db.vb sources;
+       the tests inject Microsoft.Data.Sqlite connections where the
+       app injects System.Data.SQLite - same SQL, same schema,
+       same .db file. Also generates the demo/clean databases
+       (seed-demo / create-clean, see Program.vb). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace></RootNamespace>
+    <AssemblyName>PlotKeeper.Tests</AssemblyName>
+    <StartupObject>PlotKeeper.Tests.Program</StartupObject>
+    <LangVersion>latest</LangVersion>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\PlotKeeper\Logic.vb" Link="Logic.vb" />
+    <Compile Include="..\PlotKeeper\Db.vb" Link="Db.vb" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+</Project>

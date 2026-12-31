@@ -1,0 +1,1117 @@
+' Gambas module file
+' PlotKeeper - Copyright (c) 2026 Brett Bensley and Mark Bensley.
+' See TERMS.txt: provided "as is", no warranty; verify cemetery
+' records and deeds yourself; not legal advice.
+' Logic.module - PlotKeeper rules. GUI-free, so the headless tests in
+' tests/ can exercise exactly the code the window uses.
+'
+' Records are Collections with these keys (mirroring the shared
+' SQLite schema, same file as the Windows version):
+'   cemetery: id, name, town, state, notes
+'   section:  id, cemetery_id, name, notes (+ cemetery_name)
+'   lot:      id, section_id, lot_no, owner_name, deed_no, deed_date,
+'             price_paid, notes (+ section_name, cemetery_name)
+'   grave:    id, lot_id, grave_no, row_no, col_no, status,
+'             marker_type, marker_condition, photo_path, notes
+'             (+ lot_no, section_name, cemetery_name, occupant_names)
+'   occupant: id, grave_id, first_name, middle_name, last_name,
+'             maiden_name, birth_date, death_date, burial_date,
+'             veteran (0/1), branch, notes (+ grave_no, lot_no, ...)
+'   deed:     id, lot_id, owner_name, deed_no, deed_date, price_paid,
+'             notes (+ lot_no, section_name, cemetery_name)
+'   flat row: one grave joined to one occupant (or none), with
+'             cemetery/town/state/section/lot/grave/occupant fields,
+'             used by search, reports, the map and CSV.
+' Dates are ISO text: yyyy, yyyy-mm or yyyy-mm-dd (partial allowed,
+' because old stones often give only a year). Grave status is one of
+' Occupied / Reserved / Available / Unknown.
+
+' ------------------------------------------------------------ field help
+Public Function SVal(c As Collection, sKey As String) As String
+  If c = Null Then Return ""
+  If Not c.Exist(sKey) Then Return ""
+  If IsNull(c[sKey]) Then Return ""
+  Return CStr(c[sKey])
+End
+
+Public Function IVal(c As Collection, sKey As String) As Integer
+  Dim s As String = Trim(SVal(c, sKey))
+  If s = "" Then Return 0
+  Return CInt(Val(s))
+End
+
+Public Function FVal(c As Collection, sKey As String) As Float
+  Dim s As String = Trim(SVal(c, sKey))
+  If s = "" Then Return 0
+  Return Val(Replace(s, ",", "."))
+End
+
+Public Function BVal(c As Collection, sKey As String) As Boolean
+  If c = Null Then Return False
+  If Not c.Exist(sKey) Then Return False
+  If IsNull(c[sKey]) Then Return False
+  If TypeOf(c[sKey]) = gb.Boolean Then Return CBool(c[sKey])
+  Dim s As String = Lower(Trim(CStr(c[sKey])))
+  Return s = "1" Or s = "true" Or s = "yes" Or s = "y"
+End
+
+Public Function StatusList() As String[]
+  Return ["Occupied", "Reserved", "Available", "Unknown"]
+End
+
+Public Function MarkerTypeList() As String[]
+  Return ["", "Upright stone", "Flat marker", "Slant marker", "Obelisk", "Cross", "Bench", "Mausoleum", "Veteran marker", "Fieldstone", "None", "Other"]
+End
+
+Public Function MarkerConditionList() As String[]
+  Return ["", "Good", "Fair", "Poor", "Critical", "Leaning", "Broken", "Illegible", "Sunken", "Missing", "Unknown"]
+End
+
+' Conditions that put a marker on the "needing attention" report.
+Public Function MarkerNeedsAttention(sCondition As String) As Boolean
+  Select Case Lower(Trim(sCondition))
+    Case "poor", "critical", "leaning", "broken", "illegible", "sunken", "missing", "damaged", "bad"
+      Return True
+  End Select
+  Return False
+End
+
+Public Function NormalizeStatus(s As String) As String
+  Dim t As String = Lower(Trim(s))
+  Select Case t
+    Case "occupied", "occ", "filled", "used", "buried"
+      Return "Occupied"
+    Case "reserved", "res", "held", "sold"
+      Return "Reserved"
+    Case "available", "avail", "open", "empty", "vacant", "free"
+      Return "Available"
+    Case Else
+      Return "Unknown"
+  End Select
+End
+
+' ----------------------------------------------------------------- dates
+Private Function AllDigits(s As String) As Boolean
+  Dim i As Integer
+  If s = "" Then Return False
+  For i = 1 To Len(s)
+    Dim iCh As Integer = Asc(Mid(s, i, 1))
+    If iCh < 48 Or iCh > 57 Then Return False
+  Next
+  Return True
+End
+
+Public Function DaysInMonth(iYear As Integer, iMonth As Integer) As Integer
+  Select Case iMonth
+    Case 1, 3, 5, 7, 8, 10, 12
+      Return 31
+    Case 4, 6, 9, 11
+      Return 30
+    Case 2
+      If (iYear Mod 4 = 0 And iYear Mod 100 <> 0) Or iYear Mod 400 = 0 Then
+        Return 29
+      Endif
+      Return 28
+  End Select
+  Return 0
+End
+
+' Accept yyyy, yyyy-mm, yyyy-mm-dd (also / or . separators, and a
+' 1-digit month/day). Returns the normalized ISO text, or "" if the
+' text is not a real partial date. Empty input returns "" too; use
+' IsValidPartialDate to tell "blank" from "bad".
+Public Function NormalizeDate(s As String) As String
+  Dim t As String = Trim(s)
+  If t = "" Then Return ""
+  t = Replace(t, "/", "-")
+  t = Replace(t, ".", "-")
+  t = Replace(t, " ", "-")
+  Dim a As String[] = Split(t, "-")
+  If a.Count < 1 Or a.Count > 3 Then Return ""
+  If Len(a[0]) <> 4 Or Not AllDigits(a[0]) Then Return ""
+  Dim iY As Integer = CInt(Val(a[0]))
+  If iY < 1000 Or iY > 2999 Then Return ""
+  If a.Count = 1 Then Return a[0]
+  If Len(a[1]) < 1 Or Len(a[1]) > 2 Or Not AllDigits(a[1]) Then Return ""
+  Dim iM As Integer = CInt(Val(a[1]))
+  If iM < 1 Or iM > 12 Then Return ""
+  Dim sOut As String = a[0] & "-" & Format(iM, "00")
+  If a.Count = 2 Then Return sOut
+  If Len(a[2]) < 1 Or Len(a[2]) > 2 Or Not AllDigits(a[2]) Then Return ""
+  Dim iD As Integer = CInt(Val(a[2]))
+  If iD < 1 Or iD > DaysInMonth(iY, iM) Then Return ""
+  Return sOut & "-" & Format(iD, "00")
+End
+
+' True when blank (dates are optional) or a valid partial date.
+Public Function IsValidPartialDate(s As String) As Boolean
+  If Trim(s) = "" Then Return True
+  Return NormalizeDate(s) <> ""
+End
+
+' 0 = blank/bad, 1 = year, 2 = year-month, 3 = full date.
+Public Function DatePrecision(s As String) As Integer
+  Dim t As String = NormalizeDate(s)
+  If t = "" Then Return 0
+  Return Split(t, "-").Count
+End
+
+' Earliest / latest full date a partial date could mean, as
+' yyyy-mm-dd text (string comparison works). "" if blank/bad.
+Public Function DateLow(s As String) As String
+  Dim t As String = NormalizeDate(s)
+  If t = "" Then Return ""
+  If Len(t) = 4 Then Return t & "-01-01"
+  If Len(t) = 7 Then Return t & "-01"
+  Return t
+End
+
+Public Function DateHigh(s As String) As String
+  Dim t As String = NormalizeDate(s)
+  If t = "" Then Return ""
+  If Len(t) = 4 Then Return t & "-12-31"
+  If Len(t) = 7 Then
+    Dim iY As Integer = CInt(Val(Left(t, 4)))
+    Dim iM As Integer = CInt(Val(Mid(t, 6, 2)))
+    Return t & "-" & Format(DaysInMonth(iY, iM), "00")
+  Endif
+  Return t
+End
+
+' -1 = cannot tell, 0 = a before b for sure, 1 = overlap / same,
+' 2 = a after b for sure. Uses the partial-date ranges.
+Public Function ComparePartialDates(sA As String, sB As String) As Integer
+  Dim sAL As String = DateLow(sA), sAH As String = DateHigh(sA)
+  Dim sBL As String = DateLow(sB), sBH As String = DateHigh(sB)
+  If sAL = "" Or sBL = "" Then Return -1
+  If sAH < sBL Then Return 0
+  If sAL > sBH Then Return 2
+  Return 1
+End
+
+' Whole years from birth to death when both are full dates; -1 when
+' either is partial/blank (use AgeText for display).
+Public Function AgeYears(sBirth As String, sDeath As String) As Integer
+  If DatePrecision(sBirth) <> 3 Or DatePrecision(sDeath) <> 3 Then
+    Return -1
+  Endif
+  Dim iAge As Integer = CInt(Val(Left(sDeath, 4))) - CInt(Val(Left(sBirth, 4)))
+  If Mid(sDeath, 6) < Mid(sBirth, 6) Then iAge -= 1
+  Return iAge
+End
+
+' "84", "about 84" (year-only dates), or "" when it cannot be told.
+Public Function AgeText(sBirth As String, sDeath As String) As String
+  Dim iAge As Integer = AgeYears(sBirth, sDeath)
+  If iAge >= 0 Then Return Str(iAge)
+  If DatePrecision(sBirth) >= 1 And DatePrecision(sDeath) >= 1 Then
+    Dim iApprox As Integer = CInt(Val(Left(NormalizeDate(sDeath), 4))) - CInt(Val(Left(NormalizeDate(sBirth), 4)))
+    If iApprox >= 0 And iApprox <= 130 Then
+      Return "about " & Str(iApprox)
+    Endif
+  Endif
+  Return ""
+End
+
+' "1890 - 1974", "1890-05-01 - 1974", "d. 1974", "b. 1890", "".
+Public Function LifeDatesText(c As Collection) As String
+  Dim sB As String = NormalizeDate(SVal(c, "birth_date"))
+  Dim sD As String = NormalizeDate(SVal(c, "death_date"))
+  If sB <> "" And sD <> "" Then Return sB & " - " & sD
+  If sD <> "" Then Return "d. " & sD
+  If sB <> "" Then Return "b. " & sB
+  Return ""
+End
+
+' ----------------------------------------------------------------- names
+Public Function FullName(c As Collection) As String
+  Dim a As New String[]
+  Dim s As String
+  For Each s In ["first_name", "middle_name", "last_name"]
+    If Trim(SVal(c, s)) <> "" Then a.Add(Trim(SVal(c, s)))
+  Next
+  Dim sName As String = a.Join(" ")
+  Dim sMaiden As String = Trim(SVal(c, "maiden_name"))
+  If sMaiden <> "" Then
+    If sName <> "" Then sName &= " "
+    sName &= "(nee " & sMaiden & ")"
+  Endif
+  Return sName
+End
+
+' "Miller, John A." for sorted lists.
+Public Function SortName(c As Collection) As String
+  Dim sLast As String = Trim(SVal(c, "last_name"))
+  Dim sFirst As String = Trim(SVal(c, "first_name"))
+  Dim sMid As String = Trim(SVal(c, "middle_name"))
+  If sLast = "" Then sLast = Trim(SVal(c, "maiden_name"))
+  Dim sOut As String = sLast
+  If sFirst <> "" Then
+    If sOut <> "" Then sOut &= ", "
+    sOut &= sFirst
+  Endif
+  If sMid <> "" Then sOut &= " " & sMid
+  Return sOut
+End
+
+Public Function PlaceText(c As Collection) As String
+  Dim a As New String[]
+  If Trim(SVal(c, "cemetery")) <> "" Then a.Add(Trim(SVal(c, "cemetery")))
+  If Trim(SVal(c, "section")) <> "" Then
+    a.Add("Section " & Trim(SVal(c, "section")))
+  Endif
+  If Trim(SVal(c, "lot_no")) <> "" Then
+    a.Add("Lot " & Trim(SVal(c, "lot_no")))
+  Endif
+  If Trim(SVal(c, "grave_no")) <> "" Then
+    a.Add("Grave " & Trim(SVal(c, "grave_no")))
+  Endif
+  Return a.Join(", ")
+End
+
+Public Function MoneyText(f As Float) As String
+  If f = 0 Then Return ""
+  Return "$" & Trim(Format(f, "#,##0.00"))
+End
+
+' Parse a typed price: "$1,250.50", "1250", "" -> value; sErr set
+' when the text is not a non-negative amount.
+Public Function ParseMoney(s As String, ByRef sErr As String) As Float
+  sErr = ""
+  Dim t As String = Trim(s)
+  If t = "" Then Return 0
+  t = Replace(t, "$", "")
+  t = Replace(t, ",", "")
+  t = Trim(t)
+  Dim i As Integer, iDots As Integer = 0
+  For i = 1 To Len(t)
+    Dim sCh As String = Mid(t, i, 1)
+    If sCh = "." Then
+      iDots += 1
+    Else If Asc(sCh) < 48 Or Asc(sCh) > 57 Then
+      sErr = "'" & s & "' is not an amount. Type a price like 250 or 250.50, or leave it blank."
+      Return 0
+    Endif
+  Next
+  If iDots > 1 Then
+    sErr = "'" & s & "' is not an amount. Type a price like 250 or 250.50, or leave it blank."
+    Return 0
+  Endif
+  Return Val(t)
+End
+
+' ------------------------------------------------------------- validation
+Private Sub CheckDate(aErr As String[], sLabel As String, sValue As String)
+  If Not IsValidPartialDate(sValue) Then
+    aErr.Add(sLabel & " '" & Trim(sValue) & "' is not a date the " & "program understands. Use yyyy, yyyy-mm or yyyy-mm-dd " &
+      "(for example 1890, 1890-05 or 1890-05-01), or leave it blank.")
+  Endif
+End
+
+Public Function ValidateCemetery(c As Collection) As String[]
+  Dim aErr As New String[]
+  If Trim(SVal(c, "name")) = "" Then
+    aErr.Add("Give the cemetery a name.")
+  Endif
+  Return aErr
+End
+
+Public Function ValidateSection(c As Collection) As String[]
+  Dim aErr As New String[]
+  If IVal(c, "cemetery_id") <= 0 Then
+    aErr.Add("Pick which cemetery this section belongs to.")
+  Endif
+  If Trim(SVal(c, "name")) = "" Then
+    aErr.Add("Give the section a name or number (for example North Hill or A).")
+  Endif
+  Return aErr
+End
+
+Public Function ValidateLot(c As Collection) As String[]
+  Dim aErr As New String[]
+  If IVal(c, "section_id") <= 0 Then
+    aErr.Add("Pick which section this lot is in.")
+  Endif
+  If Trim(SVal(c, "lot_no")) = "" Then
+    aErr.Add("Give the lot a number (as it appears on the plat map).")
+  Endif
+  CheckDate(aErr, "Deed date", SVal(c, "deed_date"))
+  If FVal(c, "price_paid") < 0 Then
+    aErr.Add("Price paid cannot be negative.")
+  Endif
+  Return aErr
+End
+
+Public Function ValidateDeed(c As Collection) As String[]
+  Dim aErr As New String[]
+  If IVal(c, "lot_id") <= 0 Then
+    aErr.Add("Pick which lot this deed is for.")
+  Endif
+  If Trim(SVal(c, "owner_name")) = "" And Trim(SVal(c, "deed_no")) = "" Then
+    aErr.Add("Type the owner name, the deed number, or both.")
+  Endif
+  CheckDate(aErr, "Deed date", SVal(c, "deed_date"))
+  If FVal(c, "price_paid") < 0 Then
+    aErr.Add("Price paid cannot be negative.")
+  Endif
+  Return aErr
+End
+
+Public Function ValidateGrave(c As Collection) As String[]
+  Dim aErr As New String[]
+  If IVal(c, "lot_id") <= 0 Then
+    aErr.Add("Pick which lot this grave space is in.")
+  Endif
+  If Trim(SVal(c, "grave_no")) = "" Then
+    aErr.Add("Give the grave space a number (for example 1, 2 or A).")
+  Endif
+  If IVal(c, "row_no") < 0 Or IVal(c, "col_no") < 0 Then
+    aErr.Add("Row and column cannot be negative. Use 0 when the " & "position on the map is not known yet.")
+  Endif
+  Dim sStatus As String = Trim(SVal(c, "status"))
+  If sStatus <> "" And Not StatusList().Exist(sStatus) Then
+    aErr.Add("Status must be Occupied, Reserved, Available or Unknown.")
+  Endif
+  Return aErr
+End
+
+Public Function ValidateOccupant(c As Collection) As String[]
+  Dim aErr As New String[]
+  If IVal(c, "grave_id") <= 0 Then
+    aErr.Add("Pick which grave space this person is in.")
+  Endif
+  If Trim(SVal(c, "first_name")) = "" And Trim(SVal(c, "last_name")) = "" And Trim(SVal(c, "maiden_name")) = "" Then
+    aErr.Add("Type at least a first name, a last name or a maiden name.")
+  Endif
+  CheckDate(aErr, "Birth date", SVal(c, "birth_date"))
+  CheckDate(aErr, "Death date", SVal(c, "death_date"))
+  CheckDate(aErr, "Burial date", SVal(c, "burial_date"))
+  If ComparePartialDates(SVal(c, "death_date"), SVal(c, "birth_date")) = 0 Then
+    aErr.Add("The death date is before the birth date. Check both dates.")
+  Endif
+  If ComparePartialDates(SVal(c, "burial_date"), SVal(c, "death_date")) = 0 Then
+    aErr.Add("The burial date is before the death date. Check both dates.")
+  Endif
+  Return aErr
+End
+
+' ------------------------------------------------------------- duplicates
+' Another lot in the same section with the same lot number
+' (case-insensitive), or Null. aLots = lots of that section.
+Public Function FindDuplicateLot(aLots As Variant[], iSelfId As Integer, sLotNo As String) As Collection
+  Dim i As Integer
+  For i = 0 To aLots.Count - 1
+    Dim c As Collection = aLots[i]
+    If IVal(c, "id") <> iSelfId And Lower(Trim(SVal(c, "lot_no"))) = Lower(Trim(sLotNo)) Then
+      Return c
+    Endif
+  Next
+  Return Null
+End
+
+' Another grave in the same lot with the same grave number, or Null.
+Public Function FindDuplicateGrave(aGraves As Variant[], iSelfId As Integer, sGraveNo As String) As Collection
+  Dim i As Integer
+  For i = 0 To aGraves.Count - 1
+    Dim c As Collection = aGraves[i]
+    If IVal(c, "id") <> iSelfId And Lower(Trim(SVal(c, "grave_no"))) = Lower(Trim(sGraveNo)) Then
+      Return c
+    Endif
+  Next
+  Return Null
+End
+
+' Another grave already placed in the same map cell (row/col > 0).
+Public Function FindCellConflict(aGraves As Variant[], iSelfId As Integer, iRow As Integer, iCol As Integer) As Collection
+  If iRow <= 0 Or iCol <= 0 Then Return Null
+  Dim i As Integer
+  For i = 0 To aGraves.Count - 1
+    Dim c As Collection = aGraves[i]
+    If IVal(c, "id") <> iSelfId And IVal(c, "row_no") = iRow And IVal(c, "col_no") = iCol Then
+      Return c
+    Endif
+  Next
+  Return Null
+End
+
+' ------------------------------------------------------------------- grid
+' Largest row/col among placed graves (at least 1 x 1).
+Public Sub GridBounds(aGraves As Variant[], ByRef iMaxRow As Integer, ByRef iMaxCol As Integer)
+  iMaxRow = 1
+  iMaxCol = 1
+  Dim i As Integer
+  For i = 0 To aGraves.Count - 1
+    iMaxRow = Max(iMaxRow, IVal(aGraves[i], "row_no"))
+    iMaxCol = Max(iMaxCol, IVal(aGraves[i], "col_no"))
+  Next
+End
+
+Public Function UnplacedCount(aGraves As Variant[]) As Integer
+  Dim i As Integer, iCnt As Integer = 0
+  For i = 0 To aGraves.Count - 1
+    If IVal(aGraves[i], "row_no") <= 0 Or IVal(aGraves[i], "col_no") <= 0 Then iCnt += 1
+  Next
+  Return iCnt
+End
+
+' The grave drawn in a map cell, or Null.
+Public Function GraveAtCell(aGraves As Variant[], iRow As Integer, iCol As Integer) As Collection
+  Dim i As Integer
+  For i = 0 To aGraves.Count - 1
+    If IVal(aGraves[i], "row_no") = iRow And IVal(aGraves[i], "col_no") = iCol Then
+      Return aGraves[i]
+    Endif
+  Next
+  Return Null
+End
+
+' Map fill colour (RGB integer) for a grave status.
+Public Function StatusColor(sStatus As String) As Integer
+  Select Case NormalizeStatus(sStatus)
+    Case "Occupied"
+      Return &H8FA8C8&
+    Case "Reserved"
+      Return &HF2C14E&
+    Case "Available"
+      Return &H8FCB8F&
+    Case Else
+      Return &HD9D9D9&
+  End Select
+End
+
+' ----------------------------------------------------------------- search
+' cCrit keys: name, date_from, date_to, lot_no, veteran_only (bool),
+' status ("" or "Any" = all). The date range matches when the death
+' or burial date could fall inside it (partial dates count by their
+' possible range). Name matches first/middle/last/maiden or owner.
+Public Function MatchesSearch(c As Collection, cCrit As Collection) As Boolean
+  Dim sName As String = Lower(Trim(SVal(cCrit, "name")))
+  If sName <> "" Then
+    Dim sHay As String = Lower(FullName(c) & " " & SVal(c, "maiden_name") & " " & SVal(c, "owner_name"))
+    Dim aWords As String[] = Split(sName, " ")
+    Dim sW As String
+    For Each sW In aWords
+      If sW <> "" And InStr(sHay, sW) = 0 Then Return False
+    Next
+  Endif
+  Dim sLot As String = Lower(Trim(SVal(cCrit, "lot_no")))
+  If sLot <> "" And InStr(Lower(SVal(c, "lot_no")), sLot) = 0 Then Return False
+  If BVal(cCrit, "veteran_only") And Not BVal(c, "veteran") Then
+    Return False
+  Endif
+  Dim sStatus As String = Trim(SVal(cCrit, "status"))
+  If sStatus <> "" And sStatus <> "Any" And NormalizeStatus(SVal(c, "status")) <> sStatus Then Return False
+  Dim sFrom As String = DateLow(SVal(cCrit, "date_from"))
+  Dim sTo As String = DateHigh(SVal(cCrit, "date_to"))
+  If sFrom <> "" Or sTo <> "" Then
+    If Not DateInRange(SVal(c, "death_date"), sFrom, sTo) And Not DateInRange(SVal(c, "burial_date"), sFrom, sTo) Then
+      Return False
+    Endif
+  Endif
+  Return True
+End
+
+Private Function DateInRange(sDate As String, sFrom As String, sTo As String) As Boolean
+  Dim sL As String = DateLow(sDate), sH As String = DateHigh(sDate)
+  If sL = "" Then Return False
+  If sFrom <> "" And sH < sFrom Then Return False
+  If sTo <> "" And sL > sTo Then Return False
+  Return True
+End
+
+Public Function FilterSearch(aRows As Variant[], cCrit As Collection) As Variant[]
+  Dim aOut As New Variant[]
+  Dim i As Integer
+  For i = 0 To aRows.Count - 1
+    If MatchesSearch(aRows[i], cCrit) Then aOut.Add(aRows[i])
+  Next
+  Return aOut
+End
+
+' Sort flat/occupant rows by surname, first name, death date.
+Public Function SortByName(aRows As Variant[]) As Variant[]
+  Dim a As New Variant[]
+  Dim i As Integer, j As Integer
+  For i = 0 To aRows.Count - 1
+    a.Add(aRows[i])
+  Next
+  For i = 0 To a.Count - 2
+    For j = i + 1 To a.Count - 1
+      Dim sA As String = Lower(SortName(a[i])) & "|" & DateLow(SVal(a[i], "death_date"))
+      Dim sB As String = Lower(SortName(a[j])) & "|" & DateLow(SVal(a[j], "death_date"))
+      If sB < sA Then
+        Dim v As Variant = a[i]
+        a[i] = a[j]
+        a[j] = v
+      Endif
+    Next
+  Next
+  Return a
+End
+
+' -------------------------------------------------------------------- CSV
+' The flat export columns, in order. Import accepts these plus many
+' variant headings (see HeadingField).
+Public Function CsvColumns() As String[]
+  Return ["cemetery", "town", "state", "section", "lot_no", "owner_name", "deed_no", "deed_date", "grave_no", "row_no", "col_no", "status", "marker_type", "marker_condition", "photo_path", "first_name", "middle_name", "last_name", "maiden_name", "birth_date", "death_date", "burial_date", "veteran", "branch", "notes", "grave_notes", "lot_notes", "section_notes", "cemetery_notes"]
+End
+
+Public Function CsvEscape(s As String) As String
+  If InStr(s, ",") > 0 Or InStr(s, Chr(34)) > 0 Or InStr(s, Chr(10)) > 0 Then
+    Return Chr(34) & Replace(s, Chr(34), Chr(34) & Chr(34)) & Chr(34)
+  Endif
+  Return s
+End
+
+Public Function ExportCsv(aRows As Variant[]) As String
+  Dim aCols As String[] = CsvColumns()
+  Dim sOut As String = aCols.Join(",") & Chr(10)
+  Dim i As Integer, j As Integer
+  For i = 0 To aRows.Count - 1
+    Dim c As Collection = aRows[i]
+    Dim aFields As New String[]
+    For j = 0 To aCols.Count - 1
+      Dim sKey As String = aCols[j]
+      If sKey = "veteran" Then
+        aFields.Add(IIf(BVal(c, "veteran"), "yes", ""))
+      Else
+        aFields.Add(CsvEscape(SVal(c, sKey)))
+      Endif
+    Next
+    sOut &= aFields.Join(",") & Chr(10)
+  Next
+  Return sOut
+End
+
+' Which delimiter a header line uses: the one appearing most often
+' outside quotes (comma wins ties).
+Public Function DetectDelimiter(sHeader As String) As String
+  Dim aCand As String[] = [",", ";", Chr(9), "|"]
+  Dim sBest As String = ",", iBest As Integer = -1
+  Dim sD As String
+  For Each sD In aCand
+    Dim i As Integer, iCnt As Integer = 0, bQuote As Boolean = False
+    For i = 1 To Len(sHeader)
+      Dim sCh As String = Mid(sHeader, i, 1)
+      If sCh = Chr(34) Then bQuote = Not bQuote
+      If Not bQuote And sCh = sD Then iCnt += 1
+    Next
+    If iCnt > iBest Then
+      iBest = iCnt
+      sBest = sD
+    Endif
+  Next
+  Return sBest
+End
+
+' Split one CSV record (already joined across quoted newlines).
+Public Function ParseCsvLine(sLine As String, sDelim As String) As String[]
+  Dim aOut As New String[]
+  Dim sField As String = "", bQuote As Boolean = False
+  Dim i As Integer = 1
+  While i <= Len(sLine)
+    Dim sCh As String = Mid(sLine, i, 1)
+    If bQuote Then
+      If sCh = Chr(34) Then
+        If i < Len(sLine) And Mid(sLine, i + 1, 1) = Chr(34) Then
+          sField &= Chr(34)
+          i += 1
+        Else
+          bQuote = False
+        Endif
+      Else
+        sField &= sCh
+      Endif
+    Else If sCh = Chr(34) And Trim(sField) = "" Then
+      bQuote = True
+      sField = ""
+    Else If sCh = sDelim Then
+      aOut.Add(Trim(sField))
+      sField = ""
+    Else
+      sField &= sCh
+    Endif
+    i += 1
+  Wend
+  aOut.Add(Trim(sField))
+  Return aOut
+End
+
+' Split whole CSV text into records, honouring quoted newlines.
+Public Function SplitCsvRecords(sText As String) As String[]
+  Dim aOut As New String[]
+  Dim sRec As String = "", bQuote As Boolean = False
+  Dim i As Integer
+  Dim s As String = Replace(sText, Chr(13) & Chr(10), Chr(10))
+  s = Replace(s, Chr(13), Chr(10))
+  For i = 1 To Len(s)
+    Dim sCh As String = Mid(s, i, 1)
+    If sCh = Chr(34) Then bQuote = Not bQuote
+    If sCh = Chr(10) And Not bQuote Then
+      aOut.Add(sRec)
+      sRec = ""
+    Else
+      sRec &= sCh
+    Endif
+  Next
+  If Trim(sRec) <> "" Then aOut.Add(sRec)
+  Return aOut
+End
+
+' Map a spreadsheet heading to a PlotKeeper field, "" if unknown.
+' Headings are compared letters/digits only, lower case, so
+' "Last Name", "last_name" and "Surname" all land in last_name.
+Public Function HeadingField(sHeading As String) As String
+  Dim s As String = "", i As Integer
+  Dim t As String = Lower(Trim(sHeading))
+  For i = 1 To Len(t)
+    Dim iCh As Integer = Asc(Mid(t, i, 1))
+    If (iCh >= 97 And iCh <= 122) Or (iCh >= 48 And iCh <= 57) Then
+      s &= Mid(t, i, 1)
+    Endif
+  Next
+  Select Case s
+    Case "cemetery", "cemeteryname", "graveyard"
+      Return "cemetery"
+    Case "town", "city"
+      Return "town"
+    Case "state", "st"
+      Return "state"
+    Case "section", "sectionname", "block", "sectionblock"
+      Return "section"
+    Case "lot", "lotno", "lotnumber", "lotnum"
+      Return "lot_no"
+    Case "owner", "ownername", "lotowner", "purchaser"
+      Return "owner_name"
+    Case "deed", "deedno", "deednumber", "deednum"
+      Return "deed_no"
+    Case "deeddate", "purchasedate", "datepurchased", "datesold"
+      Return "deed_date"
+    Case "grave", "graveno", "gravenumber", "space", "spaceno", "plot", "plotno", "burialspace"
+      Return "grave_no"
+    Case "row", "rowno", "rownumber"
+      Return "row_no"
+    Case "col", "colno", "column", "columnno", "colnumber"
+      Return "col_no"
+    Case "status", "gravestatus"
+      Return "status"
+    Case "marker", "markertype", "stone", "headstone", "monument"
+      Return "marker_type"
+    Case "markercondition", "condition", "stonecondition"
+      Return "marker_condition"
+    Case "photo", "photopath", "photofile", "picture"
+      Return "photo_path"
+    Case "first", "firstname", "given", "givenname", "forename"
+      Return "first_name"
+    Case "middle", "middlename", "middleinitial", "mi"
+      Return "middle_name"
+    Case "last", "lastname", "surname", "familyname"
+      Return "last_name"
+    Case "maiden", "maidenname", "nee"
+      Return "maiden_name"
+    Case "name", "fullname", "occupant", "deceased", "person"
+      Return "full_name"
+    Case "birth", "birthdate", "born", "dob", "dateofbirth"
+      Return "birth_date"
+    Case "death", "deathdate", "died", "dod", "dateofdeath"
+      Return "death_date"
+    Case "burial", "burialdate", "buried", "dateburied", "interment", "intermentdate"
+      Return "burial_date"
+    Case "veteran", "vet", "military", "isveteran"
+      Return "veteran"
+    Case "branch", "service", "militarybranch", "branchofservice"
+      Return "branch"
+    Case "notes", "note", "remarks", "comment", "comments"
+      Return "notes"
+    Case "gravenotes"
+      Return "grave_notes"
+    Case "lotnotes"
+      Return "lot_notes"
+    Case "sectionnotes"
+      Return "section_notes"
+    Case "cemeterynotes"
+      Return "cemetery_notes"
+    Case "price", "pricepaid", "amount", "cost"
+      Return "price_paid"
+  End Select
+  Return ""
+End
+
+Public Function ParseYesNo(s As String) As Boolean
+  Select Case Lower(Trim(s))
+    Case "yes", "y", "true", "1", "veteran", "vet", "x"
+      Return True
+  End Select
+  Return False
+End
+
+' Split a combined "Last, First Middle" or "First Middle Last" name
+' into the row's name fields (only fills blanks).
+Private Sub SplitFullName(c As Collection, sFull As String)
+  Dim t As String = Trim(sFull)
+  If t = "" Then Return
+  If InStr(t, ",") > 0 Then
+    Dim a As String[] = Split(t, ",")
+    If Trim(SVal(c, "last_name")) = "" Then
+      c["last_name"] = Trim(a[0])
+    Endif
+    If a.Count > 1 Then
+      Dim aRest As String[] = Split(Trim(a[1]), " ")
+      If aRest.Count >= 1 And Trim(SVal(c, "first_name")) = "" Then
+        c["first_name"] = aRest[0]
+      Endif
+      If aRest.Count >= 2 And Trim(SVal(c, "middle_name")) = "" Then
+        c["middle_name"] = aRest[1]
+      Endif
+    Endif
+  Else
+    Dim aW As String[] = Split(t, " ")
+    If aW.Count = 1 Then
+      If Trim(SVal(c, "last_name")) = "" Then c["last_name"] = aW[0]
+    Else
+      If Trim(SVal(c, "first_name")) = "" Then c["first_name"] = aW[0]
+      If aW.Count >= 3 And Trim(SVal(c, "middle_name")) = "" Then
+        c["middle_name"] = aW[1]
+      Endif
+      If Trim(SVal(c, "last_name")) = "" Then
+        c["last_name"] = aW[aW.Count - 1]
+      Endif
+    Endif
+  Endif
+End
+
+' Parse CSV text into flat-row Collections. Returns the rows; sErr
+' is set (and no rows returned) when the file cannot be used - the
+' message names the columns that were found and what is expected,
+' so a zero-row import is never silent. aWarnings collects per-row
+' problems (bad dates kept as typed are dropped to blank, etc.).
+Public Function ParseCsv(sText As String, ByRef sErr As String, aWarnings As String[]) As Variant[]
+  sErr = ""
+  Dim aRows As New Variant[]
+  Dim sBody As String = sText
+  ' Strip a UTF-8 byte-order mark if present.
+  If Left(sBody, 3) = Chr(239) & Chr(187) & Chr(191) Then
+    sBody = Mid(sBody, 4)
+  Endif
+  Dim aRecs As String[] = SplitCsvRecords(sBody)
+  Dim iFirst As Integer = -1, i As Integer
+  For i = 0 To aRecs.Count - 1
+    If Trim(aRecs[i]) <> "" Then
+      iFirst = i
+      Break
+    Endif
+  Next
+  If iFirst < 0 Then
+    sErr = "That file is empty, so nothing was imported. " & "Expected a CSV file whose first line names the columns, " &
+      "for example: " & CsvColumns().Join(",")
+    Return aRows
+  Endif
+  Dim sDelim As String = DetectDelimiter(aRecs[iFirst])
+  Dim aHead As String[] = ParseCsvLine(aRecs[iFirst], sDelim)
+  Dim aField As New String[]
+  Dim iKnown As Integer = 0
+  For i = 0 To aHead.Count - 1
+    Dim sF As String = HeadingField(aHead[i])
+    aField.Add(sF)
+    If sF <> "" Then iKnown += 1
+  Next
+  Dim sFound As String = aHead.Join(", ")
+  If iKnown = 0 Then
+    sErr = "No recognizable columns were found, so nothing was " & "imported." & Chr(10) & Chr(10) & "Columns in the file: " &
+      sFound & Chr(10) & Chr(10) & "PlotKeeper understands " & "headings like: cemetery, section, lot_no, grave_no, " &
+      "first_name, last_name, birth_date, death_date, burial_date, " & "veteran, status, owner_name, deed_no (variants like Surname, " &
+      "DOB, DOD, Lot and Grave work too)."
+    Return aRows
+  Endif
+  Dim bHasPlace As Boolean = aField.Exist("lot_no") Or aField.Exist("grave_no") Or aField.Exist("section")
+  Dim bHasName As Boolean = aField.Exist("last_name") Or aField.Exist("first_name") Or aField.Exist("full_name")
+  If Not bHasPlace And Not bHasName Then
+    sErr = "The file has no lot/grave columns and no name columns, " & "so nothing was imported." & Chr(10) & Chr(10) &
+      "Columns in the file: " & sFound & Chr(10) & Chr(10) & "Add at least a lot_no or grave_no column (and usually " &
+      "first_name / last_name) and try again."
+    Return aRows
+  Endif
+  Dim iLine As Integer
+  For iLine = iFirst + 1 To aRecs.Count - 1
+    If Trim(aRecs[iLine]) = "" Then Continue
+    Dim aVals As String[] = ParseCsvLine(aRecs[iLine], sDelim)
+    Dim c As New Collection
+    Dim sFull As String = ""
+    For i = 0 To Min(aVals.Count, aField.Count) - 1
+      If aField[i] = "" Then Continue
+      If aField[i] = "full_name" Then
+        sFull = aVals[i]
+      Else
+        c[aField[i]] = aVals[i]
+      Endif
+    Next
+    If sFull <> "" Then SplitFullName(c, sFull)
+    ' Normalize dates; a bad date becomes blank with a warning,
+    ' never a silent guess.
+    Dim sKey As String
+    For Each sKey In ["birth_date", "death_date", "burial_date", "deed_date"]
+      Dim sV As String = Trim(SVal(c, sKey))
+      If sV <> "" Then
+        Dim sN As String = NormalizeDate(sV)
+        If sN = "" Then
+          aWarnings.Add("Line " & Str(iLine + 1) & ": " & sKey & " '" & sV & "' was not understood (use yyyy, yyyy-mm " &
+            "or yyyy-mm-dd) and was left blank.")
+          c[sKey] = ""
+        Else
+          c[sKey] = sN
+        Endif
+      Endif
+    Next
+    If Trim(SVal(c, "status")) <> "" Then
+      c["status"] = NormalizeStatus(SVal(c, "status"))
+    Endif
+    c["veteran"] = IIf(ParseYesNo(SVal(c, "veteran")), 1, 0)
+    aRows.Add(c)
+  Next
+  If aRows.Count = 0 Then
+    sErr = "The file has column headings but no data rows under " & "them, so nothing was imported." & Chr(10) &
+      Chr(10) & "Columns in the file: " & sFound
+  Endif
+  Return aRows
+End
+
+' ---------------------------------------------------------------- reports
+Private Function Pad(s As String, iWidth As Integer) As String
+  If Len(s) >= iWidth Then Return Left(s, iWidth)
+  Return s & String(iWidth - Len(s), " ")
+End
+
+Private Function ReportHeader(sTitle As String, sDbLabel As String) As String[]
+  Dim a As New String[]
+  a.Add("PlotKeeper - " & sTitle)
+  If sDbLabel <> "" Then a.Add(sDbLabel)
+  a.Add("Printed " & Format(Now, "yyyy-mm-dd"))
+  a.Add(String(72, "-"))
+  Return a
+End
+
+Private Sub AddOccupantLine(a As String[], c As Collection)
+  Dim sLine As String = Pad(SortName(c), 30) & " " & Pad(LifeDatesText(c), 24) & " " & PlaceText(c)
+  If BVal(c, "veteran") Then
+    sLine &= "  [veteran" & IIf(Trim(SVal(c, "branch")) <> "", ": " & Trim(SVal(c, "branch")), "") & "]"
+  Endif
+  a.Add(sLine)
+End
+
+' sKind: occupants / available / veterans / markers / owners.
+' aRows = flat rows; aOwners = lot+deed rows for the owners report.
+Public Function ReportLines(sKind As String, aRows As Variant[], aOwners As Variant[], sDbLabel As String) As String[]
+  Dim a As String[]
+  Dim i As Integer, iCnt As Integer = 0
+  Select Case sKind
+    Case "available"
+      a = ReportHeader("Available grave spaces", sDbLabel)
+      For i = 0 To aRows.Count - 1
+        Dim c As Collection = aRows[i]
+        If NormalizeStatus(SVal(c, "status")) = "Available" And IVal(c, "occupant_id") = 0 Then
+          a.Add(IIf(IVal(c, "row_no") > 0, Pad("row " & Str(IVal(c, "row_no")) &
+            ", col " & Str(IVal(c, "col_no")), 14) & " ", "") & PlaceText(c))
+          iCnt += 1
+        Endif
+      Next
+      If iCnt = 0 Then a.Add("(No grave spaces are marked Available.)")
+      a.Add(String(72, "-"))
+      a.Add(Str(iCnt) & " available grave space(s).")
+    Case "veterans"
+      a = ReportHeader("Veterans", sDbLabel)
+      Dim aV As New Variant[]
+      For i = 0 To aRows.Count - 1
+        If BVal(aRows[i], "veteran") Then aV.Add(aRows[i])
+      Next
+      aV = SortByName(aV)
+      For i = 0 To aV.Count - 1
+        AddOccupantLine(a, aV[i])
+        iCnt += 1
+      Next
+      If iCnt = 0 Then a.Add("(No occupants are marked as veterans.)")
+      a.Add(String(72, "-"))
+      a.Add(Str(iCnt) & " veteran(s).")
+    Case "markers"
+      a = ReportHeader("Markers needing attention", sDbLabel)
+      For i = 0 To aRows.Count - 1
+        Dim c2 As Collection = aRows[i]
+        If MarkerNeedsAttention(SVal(c2, "marker_condition")) Then
+          Dim sWho As String = SortName(c2)
+          a.Add(Pad(Trim(SVal(c2, "marker_condition")), 10) & " " &
+            Pad(Trim(SVal(c2, "marker_type")), 16) & " " & PlaceText(c2) &
+            IIf(sWho <> "", " - " & sWho, ""))
+          iCnt += 1
+        Endif
+      Next
+      If iCnt = 0 Then
+        a.Add("(No markers are marked Poor, Critical, Leaning, " & "Broken, Illegible, Sunken or Missing.)")
+      Endif
+      a.Add(String(72, "-"))
+      a.Add(Str(iCnt) & " marker(s) needing attention.")
+    Case "owners"
+      a = ReportHeader("Lot owners and deeds", sDbLabel)
+      For i = 0 To aOwners.Count - 1
+        Dim c3 As Collection = aOwners[i]
+        Dim sPlace As String = ""
+        If Trim(SVal(c3, "cemetery_name")) <> "" Then
+          sPlace = Trim(SVal(c3, "cemetery_name")) & ", "
+        Endif
+        If Trim(SVal(c3, "section_name")) <> "" Then
+          sPlace &= "Section " & Trim(SVal(c3, "section_name")) & ", "
+        Endif
+        sPlace &= "Lot " & Trim(SVal(c3, "lot_no"))
+        Dim sLine As String = Pad(sPlace, 40) & " " & Pad(Trim(SVal(c3, "owner_name")), 26)
+        If Trim(SVal(c3, "deed_no")) <> "" Then
+          sLine &= " deed " & Trim(SVal(c3, "deed_no"))
+        Endif
+        If Trim(SVal(c3, "deed_date")) <> "" Then
+          sLine &= " " & Trim(SVal(c3, "deed_date"))
+        Endif
+        If MoneyText(FVal(c3, "price_paid")) <> "" Then
+          sLine &= " " & MoneyText(FVal(c3, "price_paid"))
+        Endif
+        a.Add(sLine)
+        iCnt += 1
+      Next
+      If iCnt = 0 Then a.Add("(No lots recorded yet.)")
+      a.Add(String(72, "-"))
+      a.Add(Str(iCnt) & " lot/deed record(s). Verify ownership " & "against the actual deeds before relying on this list.")
+    Case Else
+      a = ReportHeader("Occupants list", sDbLabel)
+      Dim aO As New Variant[]
+      For i = 0 To aRows.Count - 1
+        If IVal(aRows[i], "occupant_id") > 0 Then aO.Add(aRows[i])
+      Next
+      aO = SortByName(aO)
+      For i = 0 To aO.Count - 1
+        AddOccupantLine(a, aO[i])
+        iCnt += 1
+      Next
+      If iCnt = 0 Then a.Add("(No occupants recorded yet.)")
+      a.Add(String(72, "-"))
+      a.Add(Str(iCnt) & " occupant(s).")
+  End Select
+  Return a
+End
+
+Public Function ReportKindList() As String[]
+  Return ["Occupants list", "Available grave spaces", "Veterans", "Markers needing attention", "Lot owners and deeds"]
+End
+
+Public Function ReportKindKey(sLabel As String) As String
+  Select Case sLabel
+    Case "Available grave spaces"
+      Return "available"
+    Case "Veterans"
+      Return "veterans"
+    Case "Markers needing attention"
+      Return "markers"
+    Case "Lot owners and deeds"
+      Return "owners"
+    Case Else
+      Return "occupants"
+  End Select
+End
+
+Private Sub AddLabelLine(a As String[], sText As String)
+  ' One boxed label line, wrapping at word boundaries past 52 chars.
+  Dim sRest As String = sText
+  While Len(sRest) > 52
+    Dim iCut As Integer = RInStr(Left(sRest, 53), " ")
+    If iCut < 20 Then iCut = 52
+    a.Add("| " & Pad(Left(sRest, iCut - 1), 52) & " |")
+    sRest = Trim(Mid(sRest, iCut + 1))
+  Wend
+  a.Add("| " & Pad(sRest, 52) & " |")
+End
+
+' Printable grave labels: one boxed label per grave (flat rows are
+' grouped by grave_id; occupant names gathered). Cut on the lines.
+Public Function GraveLabelLines(aRows As Variant[]) As String[]
+  Dim a As New String[]
+  a.Add("PlotKeeper grave labels - cut along the dashed lines.")
+  a.Add("")
+  Dim aSeen As New Integer[]
+  Dim i As Integer, j As Integer
+  For i = 0 To aRows.Count - 1
+    Dim c As Collection = aRows[i]
+    Dim iGrave As Integer = IVal(c, "grave_id")
+    If aSeen.Exist(iGrave) Then Continue
+    aSeen.Add(iGrave)
+    Dim aNames As New String[]
+    For j = 0 To aRows.Count - 1
+      If IVal(aRows[j], "grave_id") = iGrave And IVal(aRows[j], "occupant_id") > 0 Then
+        Dim sN As String = FullName(aRows[j])
+        Dim sLife As String = LifeDatesText(aRows[j])
+        If sLife <> "" Then sN &= "  " & sLife
+        If BVal(aRows[j], "veteran") Then sN &= "  [veteran]"
+        aNames.Add(sN)
+      Endif
+    Next
+    a.Add(String(56, "-"))
+    AddLabelLine(a, PlaceText(c))
+    Dim sMeta As String = "Status: " & NormalizeStatus(SVal(c, "status"))
+    If IVal(c, "row_no") > 0 Then
+      sMeta &= "   Row " & Str(IVal(c, "row_no")) & ", Col " & Str(IVal(c, "col_no"))
+    Endif
+    If Trim(SVal(c, "marker_type")) <> "" Then
+      sMeta &= "   Marker: " & Trim(SVal(c, "marker_type"))
+    Endif
+    AddLabelLine(a, sMeta)
+    If aNames.Count = 0 Then
+      AddLabelLine(a, "(no occupant recorded)")
+    Else
+      For j = 0 To aNames.Count - 1
+        AddLabelLine(a, aNames[j])
+      Next
+    Endif
+    If Trim(SVal(c, "owner_name")) <> "" Then
+      AddLabelLine(a, "Lot owner: " & Trim(SVal(c, "owner_name")))
+    Endif
+  Next
+  a.Add(String(56, "-"))
+  Return a
+End
+
+' ------------------------------------------------------------ config file
+' plotkeeper.cfg beside the program: plain key=value lines.
+Public Function ParseCfg(sText As String) As Collection
+  Dim c As New Collection
+  Dim aLines As String[] = Split(Replace(sText, Chr(13), ""), Chr(10))
+  Dim sLine As String
+  For Each sLine In aLines
+    Dim t As String = Trim(sLine)
+    If t = "" Or Left(t, 1) = "#" Or Left(t, 1) = ";" Then Continue
+    Dim iPos As Integer = InStr(t, "=")
+    If iPos > 1 Then
+      c[Lower(Trim(Left(t, iPos - 1)))] = Trim(Mid(t, iPos + 1))
+    Endif
+  Next
+  Return c
+End
+
+Public Function BuildCfg(c As Collection) As String
+  Dim sOut As String = "# PlotKeeper settings (plain key=value). " & "Safe to edit or delete." & Chr(10)
+  Dim aKeys As String[] = ["last_db", "last_tab", "last_section_id"]
+  Dim sKey As String
+  For Each sKey In aKeys
+    If Trim(SVal(c, sKey)) <> "" Then
+      sOut &= sKey & "=" & Trim(SVal(c, sKey)) & Chr(10)
+    Endif
+  Next
+  Return sOut
+End
+
+' Dated backup file name: plotkeeper-backup-2026-12-31.db, with
+' -2, -3 ... when that name is taken (aTaken = existing names).
+Public Function BackupName(sBase As String, sDate As String, aTaken As String[]) As String
+  Dim sStem As String = sBase
+  If Lower(Right(sStem, 3)) = ".db" Then sStem = Left(sStem, Len(sStem) - 3)
+  Dim sName As String = sStem & "-backup-" & sDate & ".db"
+  Dim i As Integer = 2
+  While aTaken.Exist(sName)
+    sName = sStem & "-backup-" & sDate & "-" & Str(i) & ".db"
+    i += 1
+  Wend
+  Return sName
+End

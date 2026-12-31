@@ -1,0 +1,11 @@
+FMain
+PlotKeeper
+#plotkeeper
+0
+1.0.0
+
+gb.gui
+gb.form
+gb.db
+gb.db.sqlite3
+

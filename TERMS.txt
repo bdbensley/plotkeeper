@@ -1,0 +1,98 @@
+PlotKeeper - Small Cemetery Records
+Terms of Use, Disclaimer, and Limitation of Liability
+by Brett Bensley and Mark Bensley
+
+1. Acceptance
+By installing, copying, or using PlotKeeper, you accept these terms.
+If you do not accept them, do not use the program. These terms apply
+to every copy, including copies you share with others, so pass them
+along with the program.
+
+2. Provided "as is" - no warranty
+PlotKeeper is provided "as is" and "as available," free of charge,
+with no warranty of any kind, express or implied, including any
+implied warranty of merchantability, fitness for a particular
+purpose, accuracy, or non-infringement. The authors do not promise
+that the program is error-free, that it will meet your needs, that
+it will work with your computer, printer, or other equipment, or
+that defects will be corrected. Software can contain mistakes even
+after careful testing, and you use it at your own risk.
+
+3. Not a legal record, deed, or survey
+PlotKeeper is a record-keeping aid for a small cemetery, churchyard,
+or family plot. It is not a deed, title, survey, legal description,
+or official record of any kind, and nothing in the program, its demo
+data, its manual, its map, its reports, or its labels proves
+ownership of a lot, the location or boundaries of a grave, or who is
+buried where. The cemetery's own books, deeds, plats, and the law of
+your state govern those questions. Before selling, transferring, or
+digging in any lot or grave - and before telling a family what the
+records say - check the original books and, where it matters, a
+surveyor or your own attorney. The demo records are fictional.
+
+4. Verify before you rely on it
+You are responsible for checking everything the program records,
+searches, counts, maps, exports, or prints before you rely on it.
+Reports and maps are only as good as what was typed in; a misspelled
+name, a wrong date, a wrong lot number, or a missing entry will
+change them. Partial dates (a year only, for example) are shown as
+recorded and ages from them are approximate. Check exports, labels,
+and printed reports before you share them.
+
+5. Privacy - offline by design
+PlotKeeper works entirely offline. It has no network code, no
+accounts, no cloud sync, no advertising, and no tracking, and it
+sends nothing anywhere. Your records stay in the database file on
+your own computer unless you yourself copy, export, print, or share
+them. That also means there is no password recovery and no one who
+can get your data back for you: anyone who can open the database
+file can read and change it, so keep the computer, the database
+file, every backup, and every export private and protected with your
+own passwords and physical security. Records about living people
+(lot owners, for example) may be subject to privacy law where you
+are. Exports and printouts contain whatever you put in them - think
+before you share them.
+
+6. Backups are your responsibility
+Back up your database file regularly, keep copies somewhere other
+than the computer the program runs on (for example a USB flash drive
+or another computer), and test that a backup actually restores
+before you need it. A backup you have never tested may not save you.
+The authors are not responsible for lost, corrupted, or overwritten
+data, however it happens - program error, computer or drive failure,
+power loss, theft, accident, or misuse. Cemetery records may be
+irreplaceable; if losing them would hurt, your backup routine is
+the protection, not this program.
+
+7. Proper use
+Use the program only for lawful purposes and only with data you have
+the right to hold. You are responsible for your own records and for
+complying with the laws that apply to you, including cemetery,
+burial, records, and privacy laws.
+
+8. Limitation of liability
+To the fullest extent permitted by law, the authors (Brett Bensley
+and Mark Bensley) and Bensley Computers are not liable for any
+damages arising from the use of, or inability to use, this program -
+including lost profits, lost or corrupted data, wrong records,
+searches, maps, labels, or reports, or amounts owed to or by
+anyone, or any indirect, incidental, consequential, or punitive
+damages - even if advised such damages were possible. If liability
+cannot be excluded entirely, it is limited to the amount you paid
+for the program, which may be nothing. Some places do not allow
+certain warranty exclusions or liability limits, so parts of these
+terms may not apply to you; the rest still applies.
+
+9. Support and updates
+Support, fixes, and updates are offered, if at all, as a courtesy
+and may be changed or stopped at any time. Voluntary contributions
+toward the effort do not create a warranty, a support contract, or
+any other obligation. If you would like to support the effort,
+contributions are welcome via Venmo @Brett-Bensley-2, or PayPal
+https://www.paypal.me/BrettBensley or bdbensley@gmail.com.
+
+10. About these terms
+These terms are written in plain English to state clearly who bears
+which risk; they are not legal advice and do not guarantee any
+particular legal outcome. If you need terms reviewed, or if any part
+of these terms is unclear, consult your own attorney.

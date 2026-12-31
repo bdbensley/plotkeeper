@@ -1,0 +1,10 @@
+# Gambas Project File 3.0
+Title=PlotKeeper
+Startup=FMain
+Version=1.0.0
+Component=gb.gui
+Component=gb.form
+Component=gb.db
+Component=gb.db.sqlite3
+Description="PlotKeeper - small cemetery records: cemeteries, sections, lots and deeds, grave spaces with status and marker condition, occupants and veterans, search, a clickable section map, reports and grave labels, CSV import/export and dated backups. Verify records and deeds yourself; not legal advice."
+Authors="Brett Bensley and Mark Bensley"

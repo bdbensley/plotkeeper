@@ -1,0 +1,917 @@
+# Gambas Form File 3.0
+
+{ Form Form
+  MoveScaled(0,0,232,140)
+  Text = ("PlotKeeper - Small Cemetery Records")
+  Arrangement = Arrange.Vertical
+  Spacing = True
+  Padding = 4
+  { mnuFile Menu
+    Text = ("&File")
+    { mnuOpenDb Menu
+      Text = ("&Open another database...")
+    }
+    { mnuOpenDemo Menu
+      Text = ("Open &demo database")
+    }
+    { mnuOpenReal Menu
+      Text = ("Open &real database (plotkeeper.db)")
+    }
+    { mnuSep1 Menu
+      Text = ("-")
+    }
+    { mnuBackup Menu
+      Text = ("&Back up database now (dated copy)")
+    }
+    { mnuSep2 Menu
+      Text = ("-")
+    }
+    { mnuImportCsv Menu
+      Text = ("&Import CSV...")
+    }
+    { mnuExportCsv Menu
+      Text = ("Export &CSV...")
+    }
+    { mnuSep3 Menu
+      Text = ("-")
+    }
+    { mnuPrintReport Menu
+      Text = ("&Print report")
+    }
+    { mnuPrintLabels Menu
+      Text = ("Print grave &labels")
+    }
+    { mnuSep4 Menu
+      Text = ("-")
+    }
+    { mnuExit Menu
+      Text = ("E&xit")
+      Shortcut = "Ctrl+Q"
+    }
+  }
+  { mnuHelp Menu
+    Text = ("&Help")
+    { mnuAbout Menu
+      Text = ("&About PlotKeeper")
+    }
+  }
+  { tabs TabStrip
+    MoveScaled(0,0,224,132)
+    Expand = True
+    Arrangement = Arrange.Fill
+    Count = 8
+    Index = 0
+    Text = ("Cemeteries && Sections")
+    { tabCemSec VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxCemSec HBox
+        MoveScaled(0,0,220,120)
+        Expand = True
+        Spacing = True
+        { vbxCem VBox
+          MoveScaled(0,0,110,120)
+          Expand = True
+          Spacing = True
+          { lblCemList Label
+            MoveScaled(0,0,40,5)
+            Text = ("Cemeteries:")
+          }
+          { lstCem ListBox
+            MoveScaled(0,0,100,40)
+            Expand = True
+          }
+          { hbxCemName HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblCemName Label
+              MoveScaled(0,0,30,5)
+              Text = ("Name:")
+            }
+            { txtCemName TextBox
+              MoveScaled(0,0,30,5)
+              Expand = True
+            }
+          }
+          { hbxCemTown HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblCemTown Label
+              MoveScaled(0,0,30,5)
+              Text = ("Town:")
+            }
+            { txtCemTown TextBox
+              MoveScaled(0,0,30,5)
+              Expand = True
+            }
+            { lblCemState Label
+              MoveScaled(0,0,12,5)
+              Text = ("State:")
+            }
+            { txtCemState TextBox
+              MoveScaled(0,0,12,5)
+            }
+          }
+          { lblCemNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtCemNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,100,14)
+          }
+          { hbxCemBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnCemNew Button
+              MoveScaled(0,0,28,5)
+              Text = ("New cemetery")
+            }
+            { btnCemSave Button
+              MoveScaled(0,0,28,5)
+              Text = ("Save cemetery")
+            }
+            { btnCemDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+        }
+        { vbxSec VBox
+          MoveScaled(0,0,110,120)
+          Expand = True
+          Spacing = True
+          { lblSecList Label
+            MoveScaled(0,0,40,5)
+            Text = ("Sections:")
+          }
+          { lstSec ListBox
+            MoveScaled(0,0,100,40)
+            Expand = True
+          }
+          { hbxSecCem HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblSecCem Label
+              MoveScaled(0,0,30,5)
+              Text = ("Cemetery:")
+            }
+            { cmbSecCemetery ComboBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+              ReadOnly = True
+            }
+          }
+          { hbxSecName HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblSecName Label
+              MoveScaled(0,0,30,5)
+              Text = ("Section name:")
+            }
+            { txtSecName TextBox
+              MoveScaled(0,0,30,5)
+              Expand = True
+            }
+          }
+          { lblSecNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtSecNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,100,14)
+          }
+          { hbxSecBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnSecNew Button
+              MoveScaled(0,0,26,5)
+              Text = ("New section")
+            }
+            { btnSecSave Button
+              MoveScaled(0,0,26,5)
+              Text = ("Save section")
+            }
+            { btnSecDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+        }
+      }
+    }
+    Index = 1
+    Text = ("Lots && Deeds")
+    { tabLots VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxLots HBox
+        MoveScaled(0,0,220,120)
+        Expand = True
+        Spacing = True
+        { vbxLot VBox
+          MoveScaled(0,0,110,120)
+          Expand = True
+          Spacing = True
+          { lblLotList Label
+            MoveScaled(0,0,50,5)
+            Text = ("Lots (ownership):")
+          }
+          { lstLot ListBox
+            MoveScaled(0,0,100,34)
+            Expand = True
+          }
+          { hbxLotSec HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblLotSec Label
+              MoveScaled(0,0,30,5)
+              Text = ("Section:")
+            }
+            { cmbLotSection ComboBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+              ReadOnly = True
+            }
+          }
+          { hbxLotNo HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblLotNo Label
+              MoveScaled(0,0,30,5)
+              Text = ("Lot number:")
+            }
+            { txtLotNo TextBox
+              MoveScaled(0,0,20,5)
+            }
+            { lblLotOwner Label
+              MoveScaled(0,0,14,5)
+              Text = ("Owner:")
+            }
+            { txtLotOwner TextBox
+              MoveScaled(0,0,36,5)
+              Expand = True
+            }
+          }
+          { hbxLotDeed HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblLotDeedNo Label
+              MoveScaled(0,0,30,5)
+              Text = ("Deed number:")
+            }
+            { txtLotDeedNo TextBox
+              MoveScaled(0,0,20,5)
+            }
+            { lblLotDeedDate Label
+              MoveScaled(0,0,20,5)
+              Text = ("Deed date:")
+            }
+            { txtLotDeedDate TextBox
+              MoveScaled(0,0,24,5)
+            }
+          }
+          { hbxLotPrice HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblLotPrice Label
+              MoveScaled(0,0,30,5)
+              Text = ("Price paid:")
+            }
+            { txtLotPrice TextBox
+              MoveScaled(0,0,20,5)
+            }
+            { lblLotPriceHint Label
+              MoveScaled(0,0,40,5)
+              Text = ("(e.g. 250 or 250.50)")
+            }
+          }
+          { lblLotNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtLotNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,100,12)
+          }
+          { hbxLotBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnLotNew Button
+              MoveScaled(0,0,20,5)
+              Text = ("New lot")
+            }
+            { btnLotSave Button
+              MoveScaled(0,0,20,5)
+              Text = ("Save lot")
+            }
+            { btnLotDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+        }
+        { vbxDeed VBox
+          MoveScaled(0,0,110,120)
+          Expand = True
+          Spacing = True
+          { lblDeedList Label
+            MoveScaled(0,0,50,5)
+            Text = ("Deed records:")
+          }
+          { lstDeed ListBox
+            MoveScaled(0,0,100,34)
+            Expand = True
+          }
+          { hbxDeedLot HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblDeedLot Label
+              MoveScaled(0,0,30,5)
+              Text = ("Lot:")
+            }
+            { cmbDeedLot ComboBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+              ReadOnly = True
+            }
+          }
+          { hbxDeedOwner HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblDeedOwner Label
+              MoveScaled(0,0,30,5)
+              Text = ("Owner name:")
+            }
+            { txtDeedOwner TextBox
+              MoveScaled(0,0,30,5)
+              Expand = True
+            }
+          }
+          { hbxDeedNo HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblDeedNo Label
+              MoveScaled(0,0,30,5)
+              Text = ("Deed number:")
+            }
+            { txtDeedNo TextBox
+              MoveScaled(0,0,20,5)
+            }
+            { lblDeedDate Label
+              MoveScaled(0,0,20,5)
+              Text = ("Deed date:")
+            }
+            { txtDeedDate TextBox
+              MoveScaled(0,0,24,5)
+            }
+          }
+          { hbxDeedPrice HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblDeedPrice Label
+              MoveScaled(0,0,30,5)
+              Text = ("Price paid:")
+            }
+            { txtDeedPrice TextBox
+              MoveScaled(0,0,20,5)
+            }
+            { lblDeedHint Label
+              MoveScaled(0,0,60,5)
+              Text = ("Dates: yyyy, yyyy-mm or yyyy-mm-dd")
+            }
+          }
+          { lblDeedNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtDeedNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,100,12)
+          }
+          { hbxDeedBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnDeedNew Button
+              MoveScaled(0,0,20,5)
+              Text = ("New deed")
+            }
+            { btnDeedSave Button
+              MoveScaled(0,0,20,5)
+              Text = ("Save deed")
+            }
+            { btnDeedDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+        }
+      }
+    }
+    Index = 2
+    Text = ("Graves")
+    { tabGraves VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxGraves HBox
+        MoveScaled(0,0,220,120)
+        Expand = True
+        Spacing = True
+        { vbxGraveList VBox
+          MoveScaled(0,0,90,120)
+          Expand = True
+          Spacing = True
+          { lblGraveList Label
+            MoveScaled(0,0,50,5)
+            Text = ("Grave spaces:")
+          }
+          { lstGrave ListBox
+            MoveScaled(0,0,86,100)
+            Expand = True
+          }
+        }
+        { vbxGraveForm VBox
+          MoveScaled(0,0,128,120)
+          Expand = True
+          Spacing = True
+          { hbxGraveLot HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblGraveLot Label
+              MoveScaled(0,0,24,5)
+              Text = ("Lot:")
+            }
+            { cmbGraveLot ComboBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+              ReadOnly = True
+            }
+          }
+          { hbxGraveNo HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblGraveNo Label
+              MoveScaled(0,0,24,5)
+              Text = ("Grave number:")
+            }
+            { txtGraveNo TextBox
+              MoveScaled(0,0,18,5)
+            }
+            { lblGraveRow Label
+              MoveScaled(0,0,16,5)
+              Text = ("Map row:")
+            }
+            { spnGraveRow SpinBox
+              MoveScaled(0,0,12,5)
+              MinValue = 0
+              MaxValue = 999
+            }
+            { lblGraveCol Label
+              MoveScaled(0,0,22,5)
+              Text = ("Map column:")
+            }
+            { spnGraveCol SpinBox
+              MoveScaled(0,0,12,5)
+              MinValue = 0
+              MaxValue = 999
+            }
+          }
+          { hbxGraveStatus HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblGraveStatus Label
+              MoveScaled(0,0,24,5)
+              Text = ("Status:")
+            }
+            { cmbGraveStatus ComboBox
+              MoveScaled(0,0,30,5)
+              ReadOnly = True
+            }
+            { lblGraveMarker Label
+              MoveScaled(0,0,24,5)
+              Text = ("Marker type:")
+            }
+            { cmbGraveMarker ComboBox
+              MoveScaled(0,0,36,5)
+              ReadOnly = True
+            }
+          }
+          { hbxGraveCond HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblGraveCond Label
+              MoveScaled(0,0,34,5)
+              Text = ("Marker condition:")
+            }
+            { cmbGraveCond ComboBox
+              MoveScaled(0,0,36,5)
+              ReadOnly = True
+            }
+          }
+          { hbxGravePhoto HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblGravePhoto Label
+              MoveScaled(0,0,24,5)
+              Text = ("Photo file:")
+            }
+            { txtGravePhoto TextBox
+              MoveScaled(0,0,60,5)
+              Expand = True
+            }
+            { btnGravePhoto Button
+              MoveScaled(0,0,22,5)
+              Text = ("Browse...")
+            }
+          }
+          { lblGraveNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtGraveNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,120,18)
+          }
+          { hbxGraveBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnGraveNew Button
+              MoveScaled(0,0,32,5)
+              Text = ("New grave space")
+            }
+            { btnGraveSave Button
+              MoveScaled(0,0,32,5)
+              Text = ("Save grave space")
+            }
+            { btnGraveDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+          { lblGraveHint Label
+            MoveScaled(0,0,110,5)
+            Text = ("Status: Occupied, Reserved, Available or Unknown. Row/column place the space on the Map tab.")
+          }
+        }
+      }
+    }
+    Index = 3
+    Text = ("Occupants")
+    { tabOcc VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxOcc HBox
+        MoveScaled(0,0,220,120)
+        Expand = True
+        Spacing = True
+        { vbxOccList VBox
+          MoveScaled(0,0,90,120)
+          Expand = True
+          Spacing = True
+          { lblOccList Label
+            MoveScaled(0,0,50,5)
+            Text = ("Occupants:")
+          }
+          { lstOcc ListBox
+            MoveScaled(0,0,86,100)
+            Expand = True
+          }
+        }
+        { vbxOccForm VBox
+          MoveScaled(0,0,128,120)
+          Expand = True
+          Spacing = True
+          { hbxOccGrave HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblOccGrave Label
+              MoveScaled(0,0,28,5)
+              Text = ("Grave space:")
+            }
+            { cmbOccGrave ComboBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+              ReadOnly = True
+            }
+          }
+          { hbxOccFirst HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblOccFirst Label
+              MoveScaled(0,0,28,5)
+              Text = ("First name:")
+            }
+            { txtOccFirst TextBox
+              MoveScaled(0,0,34,5)
+              Expand = True
+            }
+            { lblOccMiddle Label
+              MoveScaled(0,0,16,5)
+              Text = ("Middle:")
+            }
+            { txtOccMiddle TextBox
+              MoveScaled(0,0,24,5)
+            }
+          }
+          { hbxOccLast HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblOccLast Label
+              MoveScaled(0,0,28,5)
+              Text = ("Last name:")
+            }
+            { txtOccLast TextBox
+              MoveScaled(0,0,34,5)
+              Expand = True
+            }
+            { lblOccMaiden Label
+              MoveScaled(0,0,26,5)
+              Text = ("Maiden name:")
+            }
+            { txtOccMaiden TextBox
+              MoveScaled(0,0,30,5)
+              Expand = True
+            }
+          }
+          { hbxOccBirth HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblOccBirth Label
+              MoveScaled(0,0,22,5)
+              Text = ("Birth date:")
+            }
+            { txtOccBirth TextBox
+              MoveScaled(0,0,22,5)
+            }
+            { lblOccDeath Label
+              MoveScaled(0,0,22,5)
+              Text = ("Death date:")
+            }
+            { txtOccDeath TextBox
+              MoveScaled(0,0,22,5)
+            }
+            { lblOccAge Label
+              MoveScaled(0,0,34,5)
+              Text = ("")
+            }
+          }
+          { hbxOccBurial HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { lblOccBurial Label
+              MoveScaled(0,0,28,5)
+              Text = ("Burial date:")
+            }
+            { txtOccBurial TextBox
+              MoveScaled(0,0,26,5)
+            }
+            { lblOccDateHint Label
+              MoveScaled(0,0,56,5)
+              Text = ("yyyy, yyyy-mm or yyyy-mm-dd")
+            }
+          }
+          { hbxOccVet HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { chkOccVeteran CheckBox
+              MoveScaled(0,0,22,5)
+              Text = ("Veteran")
+            }
+            { lblOccBranch Label
+              MoveScaled(0,0,36,5)
+              Text = ("Branch of service:")
+            }
+            { txtOccBranch TextBox
+              MoveScaled(0,0,40,5)
+              Expand = True
+            }
+          }
+          { lblOccNotes Label
+            MoveScaled(0,0,30,5)
+            Text = ("Notes:")
+          }
+          { txtOccNotes TextArea
+            Wrap = True
+            MoveScaled(0,0,120,16)
+          }
+          { hbxOccBtns HBox
+            MoveScaled(0,0,200,6)
+            Spacing = True
+            { btnOccNew Button
+              MoveScaled(0,0,28,5)
+              Text = ("New occupant")
+            }
+            { btnOccSave Button
+              MoveScaled(0,0,28,5)
+              Text = ("Save occupant")
+            }
+            { btnOccDelete Button
+              MoveScaled(0,0,18,5)
+              Text = ("Delete")
+            }
+          }
+        }
+      }
+    }
+    Index = 4
+    Text = ("Search")
+    { tabSearch VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxSearchName HBox
+        MoveScaled(0,0,200,6)
+        Spacing = True
+        { lblSearchName Label
+          MoveScaled(0,0,36,5)
+          Text = ("Name (any part):")
+        }
+        { txtSearchName TextBox
+          MoveScaled(0,0,50,5)
+          Expand = True
+        }
+        { lblSearchLot Label
+          MoveScaled(0,0,24,5)
+          Text = ("Lot number:")
+        }
+        { txtSearchLot TextBox
+          MoveScaled(0,0,20,5)
+        }
+        { lblSearchStatus Label
+          MoveScaled(0,0,16,5)
+          Text = ("Status:")
+        }
+        { cmbSearchStatus ComboBox
+          MoveScaled(0,0,30,5)
+          ReadOnly = True
+        }
+      }
+      { hbxSearchDates HBox
+        MoveScaled(0,0,200,6)
+        Spacing = True
+        { lblSearchFrom Label
+          MoveScaled(0,0,36,5)
+          Text = ("Death/burial from:")
+        }
+        { txtSearchFrom TextBox
+          MoveScaled(0,0,26,5)
+        }
+        { lblSearchTo Label
+          MoveScaled(0,0,10,5)
+          Text = ("to:")
+        }
+        { txtSearchTo TextBox
+          MoveScaled(0,0,26,5)
+        }
+        { chkSearchVeteran CheckBox
+          MoveScaled(0,0,30,5)
+          Text = ("Veterans only")
+        }
+        { btnSearch Button
+          MoveScaled(0,0,20,5)
+          Text = ("Search")
+        }
+        { btnSearchClear Button
+          MoveScaled(0,0,20,5)
+          Text = ("Show all")
+        }
+      }
+      { lblSearchHint Label
+        MoveScaled(0,0,130,5)
+        Text = ("Dates may be partial: from 1900 to 1950 finds deaths and burials in those years. Every name word must match.")
+      }
+      { lblSearchResults Label
+        MoveScaled(0,0,30,5)
+        Text = ("Results:")
+      }
+      { lstSearch ListBox
+        MoveScaled(0,0,210,60)
+        Expand = True
+      }
+      { lblSearchDetail Label
+        MoveScaled(0,0,36,5)
+        Text = ("Selected record:")
+      }
+      { txtSearchDetail TextArea
+        Wrap = True
+        MoveScaled(0,0,210,22)
+        ReadOnly = True
+      }
+    }
+    Index = 5
+    Text = ("Map")
+    { tabMap VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxMapTop HBox
+        MoveScaled(0,0,200,6)
+        Spacing = True
+        { lblMapSection Label
+          MoveScaled(0,0,20,5)
+          Text = ("Section:")
+        }
+        { cmbMapSection ComboBox
+          MoveScaled(0,0,70,5)
+          ReadOnly = True
+        }
+        { btnMapRefresh Button
+          MoveScaled(0,0,26,5)
+          Text = ("Redraw map")
+        }
+        { lblMapLegend Label
+          MoveScaled(0,0,110,5)
+          Text = ("Blue = Occupied   Yellow = Reserved   Green = Available   Grey = Unknown")
+        }
+      }
+      { drwMap DrawingArea
+        MoveScaled(0,0,214,92)
+        Expand = True
+        Cached = False
+      }
+      { hbxMapBottom HBox
+        MoveScaled(0,0,200,6)
+        Spacing = True
+        { lblMapSelected Label
+          MoveScaled(0,0,120,5)
+          Text = ("Click a grave space on the map to select it.")
+        }
+        { btnMapOpen Button
+          MoveScaled(0,0,38,5)
+          Text = ("Open selected grave")
+        }
+      }
+    }
+    Index = 6
+    Text = ("Reports")
+    { tabReports VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { hbxReportTop HBox
+        MoveScaled(0,0,200,6)
+        Spacing = True
+        { lblReportKind Label
+          MoveScaled(0,0,18,5)
+          Text = ("Report:")
+        }
+        { cmbReportKind ComboBox
+          MoveScaled(0,0,56,5)
+          ReadOnly = True
+        }
+        { btnReportRefresh Button
+          MoveScaled(0,0,20,5)
+          Text = ("Refresh")
+        }
+        { btnReportPrint Button
+          MoveScaled(0,0,26,5)
+          Text = ("Print report")
+        }
+        { btnReportExport Button
+          MoveScaled(0,0,32,5)
+          Text = ("Export as text...")
+        }
+        { btnReportLabels Button
+          MoveScaled(0,0,34,5)
+          Text = ("Print grave labels")
+        }
+      }
+      { txtReport TextArea
+        MoveScaled(0,0,214,104)
+        Expand = True
+        ReadOnly = True
+        Font = Font["Monospace,9"]
+      }
+    }
+    Index = 7
+    Text = ("About && terms")
+    { tabAbout VBox
+      MoveScaled(0,0,224,124)
+      Expand = True
+      Spacing = True
+      Padding = 4
+      { txtAbout TextArea
+        Wrap = True
+        MoveScaled(0,0,214,116)
+        Expand = True
+        ReadOnly = True
+      }
+    }
+  }
+  { lblStatus Label
+    MoveScaled(0,0,220,5)
+    Text = ("")
+  }
+}

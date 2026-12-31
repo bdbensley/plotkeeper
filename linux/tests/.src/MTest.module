@@ -1,0 +1,403 @@
+' Gambas module file
+' PlotKeeper - Copyright (c) 2026 Brett Bensley and Mark Bensley.
+' MTest - headless tests for Data.module + Logic.module.
+' Expected values are hand-computed in the comments (independent of
+' the program). Run from the plotkeeper folder:
+'   cp .src/Data.module .src/Logic.module tests/.src/
+'   gbc3 tests && gbx3 tests
+' Test databases are written to /tmp. Exit code 0 = all pass.
+'
+' Hand dataset (demo): 1 cemetery, 2 sections (North Hill, South
+' Meadow), 6 lots, 12 grave spaces, 6 occupants, 4 deeds.
+' Statuses: Occupied 6 (Miller x2, Carter, Whitaker, Okafor,
+' Lindqvist), Reserved 2, Available 3, Unknown 1.
+' Veterans: Harold Miller, Samuel Whitaker = 2.
+' Markers needing attention: Carter Poor, Whitaker Illegible = 2.
+' Ages: Harold 1918-03-02..1989-11-20 = 71; Eleanor b.1921
+' d.2004-01-15 = about 83; Samuel 1849..1911-02 = about 62.
+
+Private iPass As Integer = 0
+Private iFail As Integer = 0
+
+Private Sub Check(bCond As Boolean, sName As String)
+  If bCond Then
+    iPass += 1
+    Print "PASS " & sName
+  Else
+    iFail += 1
+    Print "FAIL " & sName
+  Endif
+End
+
+Private Sub CheckStr(sGot As String, sWant As String, sName As String)
+  Check(sGot = sWant, sName & " (got '" & sGot & "', want '" & sWant & "')")
+End
+
+Private Sub CheckInt(iGot As Integer, iWant As Integer, sName As String)
+  Check(iGot = iWant, sName & " (got " & Str(iGot) & ", want " & Str(iWant) & ")")
+End
+
+Private Function MkRow(sFirst As String, sLast As String, sBirth As String, sDeath As String, iVet As Integer, sStatus As String, sLot As String) As Collection
+  Dim c As New Collection
+  c["occupant_id"] = 1
+  c["grave_id"] = 1
+  c["first_name"] = sFirst
+  c["middle_name"] = ""
+  c["last_name"] = sLast
+  c["maiden_name"] = ""
+  c["birth_date"] = sBirth
+  c["death_date"] = sDeath
+  c["burial_date"] = ""
+  c["veteran"] = iVet
+  c["branch"] = ""
+  c["status"] = sStatus
+  c["lot_no"] = sLot
+  c["grave_no"] = "1"
+  c["section"] = "North Hill"
+  c["cemetery"] = "Pleasant Valley Cemetery (demo)"
+  c["owner_name"] = ""
+  Return c
+End
+
+Public Sub Main()
+  ' ------------------------------------------------ partial dates
+  CheckStr(Logic.NormalizeDate("1890"), "1890", "year-only date")
+  CheckStr(Logic.NormalizeDate("1890-5"), "1890-05", "year-month padded")
+  CheckStr(Logic.NormalizeDate("1890/5/1"), "1890-05-01", "slash date normalized")
+  CheckStr(Logic.NormalizeDate("1890-02-30"), "", "Feb 30 rejected")
+  CheckStr(Logic.NormalizeDate("1900-02-29"), "", "1900 not a leap year")
+  CheckStr(Logic.NormalizeDate("2000-02-29"), "2000-02-29", "2000 is a leap year")
+  CheckStr(Logic.NormalizeDate("not a date"), "", "words rejected")
+  CheckStr(Logic.NormalizeDate(""), "", "blank stays blank")
+  Check(Logic.IsValidPartialDate(""), "blank date is allowed")
+  Check(Not Logic.IsValidPartialDate("1890-13-01"), "month 13 rejected")
+  CheckInt(Logic.DatePrecision("1890"), 1, "precision year")
+  CheckInt(Logic.DatePrecision("1890-05"), 2, "precision month")
+  CheckInt(Logic.DatePrecision("1890-05-01"), 3, "precision day")
+  CheckStr(Logic.DateLow("1890"), "1890-01-01", "year low bound")
+  CheckStr(Logic.DateHigh("1890"), "1890-12-31", "year high bound")
+  CheckStr(Logic.DateHigh("1911-02"), "1911-02-28", "Feb 1911 high bound")
+  CheckInt(Logic.ComparePartialDates("1970", "1921"), 2, "1970 after 1921")
+  CheckInt(Logic.ComparePartialDates("1921", "1970"), 0, "1921 before 1970")
+  CheckInt(Logic.ComparePartialDates("1970-05", "1970"), 1, "overlapping partial dates")
+  CheckInt(Logic.ComparePartialDates("", "1970"), -1, "blank cannot compare")
+
+  ' ------------------------------------------------------------ age
+  CheckInt(Logic.AgeYears("1918-03-02", "1989-11-20"), 71, "Harold age 71")
+  CheckInt(Logic.AgeYears("1918-12-02", "1989-11-20"), 70, "birthday not reached")
+  CheckInt(Logic.AgeYears("1921", "2004-01-15"), -1, "partial birth, no exact age")
+  CheckStr(Logic.AgeText("1918-03-02", "1989-11-20"), "71", "age text exact")
+  CheckStr(Logic.AgeText("1921", "2004-01-15"), "about 83", "age text about")
+  CheckStr(Logic.AgeText("1849", "1911-02"), "about 62", "Samuel about 62")
+  CheckStr(Logic.AgeText("", "2004"), "", "no birth, no age")
+
+  ' ---------------------------------------------------- names/status
+  Dim cName As Collection = MkRow("Eleanor", "Miller", "1921", "2004-01-15", 0, "Occupied", "1")
+  cName["maiden_name"] = "Baker"
+  CheckStr(Logic.FullName(cName), "Eleanor Miller (nee Baker)", "full name with maiden")
+  CheckStr(Logic.SortName(cName), "Miller, Eleanor", "sort name")
+  CheckStr(Logic.LifeDatesText(cName), "1921 - 2004-01-15", "life dates partial")
+  CheckStr(Logic.NormalizeStatus("vacant"), "Available", "vacant = Available")
+  CheckStr(Logic.NormalizeStatus("SOLD"), "Reserved", "sold = Reserved")
+  CheckStr(Logic.NormalizeStatus("???"), "Unknown", "junk = Unknown")
+  Check(Logic.MarkerNeedsAttention("Poor"), "Poor needs attention")
+  Check(Logic.MarkerNeedsAttention("leaning"), "Leaning needs attention")
+  Check(Not Logic.MarkerNeedsAttention("Good"), "Good is fine")
+  Check(Not Logic.MarkerNeedsAttention(""), "blank condition fine")
+
+  ' ------------------------------------------------------------ money
+  Dim sErr As String
+  Check(Logic.ParseMoney("$1,250.50", ByRef sErr) = 1250.5 And sErr = "", "money with $ and comma")
+  Check(Logic.ParseMoney("", ByRef sErr) = 0 And sErr = "", "blank money is 0")
+  Logic.ParseMoney("lots", ByRef sErr)
+  Check(sErr <> "", "word money is a friendly error")
+  CheckStr(Logic.MoneyText(250), "$250.00", "money text")
+  CheckStr(Logic.MoneyText(0), "", "zero money blank")
+
+  ' -------------------------------------------------------- validation
+  Dim cBad As New Collection
+  cBad["grave_id"] = 1
+  cBad["first_name"] = "Test"
+  cBad["birth_date"] = "1950-01-01"
+  cBad["death_date"] = "1940-01-01"
+  Check(Logic.ValidateOccupant(cBad).Count >= 1, "death before birth caught")
+  Dim cBad2 As New Collection
+  cBad2["grave_id"] = 0
+  Check(Logic.ValidateOccupant(cBad2).Count >= 2, "no grave + no name caught")
+  Dim cBadGrave As New Collection
+  cBadGrave["lot_id"] = 1
+  cBadGrave["grave_no"] = "1"
+  cBadGrave["status"] = "Maybe"
+  Check(Logic.ValidateGrave(cBadGrave).Count = 1, "bad status caught")
+
+  ' -------------------------------------------------------- duplicates
+  Dim aLots As New Variant[]
+  Dim cL1 As New Collection
+  cL1["id"] = 5
+  cL1["lot_no"] = "12A"
+  cL1["owner_name"] = "Smith"
+  aLots.Add(cL1)
+  Check(Logic.FindDuplicateLot(aLots, 0, "12a") <> Null, "duplicate lot case-insensitive")
+  Check(Logic.FindDuplicateLot(aLots, 5, "12A") = Null, "own lot is not a duplicate")
+  Check(Logic.FindDuplicateLot(aLots, 0, "13") = Null, "different lot number ok")
+  Dim aGraves As New Variant[]
+  Dim cG1 As New Collection
+  cG1["id"] = 7
+  cG1["grave_no"] = "2"
+  cG1["row_no"] = 1
+  cG1["col_no"] = 3
+  aGraves.Add(cG1)
+  Check(Logic.FindDuplicateGrave(aGraves, 0, "2") <> Null, "duplicate grave caught")
+  Check(Logic.FindCellConflict(aGraves, 0, 1, 3) <> Null, "map cell conflict caught")
+  Check(Logic.FindCellConflict(aGraves, 7, 1, 3) = Null, "own cell is not a conflict")
+  Check(Logic.FindCellConflict(aGraves, 0, 0, 0) = Null, "unplaced never conflicts")
+
+  ' --------------------------------------------------------------- grid
+  Dim cG2 As New Collection
+  cG2["id"] = 8
+  cG2["grave_no"] = "3"
+  cG2["row_no"] = 2
+  cG2["col_no"] = 4
+  cG2["status"] = "Available"
+  aGraves.Add(cG2)
+  Dim cG3 As New Collection
+  cG3["id"] = 9
+  cG3["grave_no"] = "4"
+  cG3["row_no"] = 0
+  cG3["col_no"] = 0
+  cG3["status"] = "Unknown"
+  aGraves.Add(cG3)
+  Dim iMaxR As Integer, iMaxC As Integer
+  Logic.GridBounds(aGraves, ByRef iMaxR, ByRef iMaxC)
+  CheckInt(iMaxR, 2, "grid max row")
+  CheckInt(iMaxC, 4, "grid max col")
+  CheckInt(Logic.UnplacedCount(aGraves), 1, "one unplaced grave")
+  Check(Logic.GraveAtCell(aGraves, 2, 4) = cG2, "grave at cell found")
+  Check(Logic.GraveAtCell(aGraves, 2, 3) = Null, "empty cell null")
+  Check(Logic.StatusColor("Available") <> Logic.StatusColor("Occupied"), "status colours differ")
+
+  ' ------------------------------------------------------------- search
+  Dim aRows As New Variant[]
+  aRows.Add(MkRow("Harold", "Miller", "1918-03-02", "1989-11-20", 1, "Occupied", "1"))
+  aRows.Add(MkRow("Ruth", "Carter", "1905-07-30", "1970-05-12", 0, "Occupied", "2"))
+  Dim cAvail As Collection = MkRow("", "", "", "", 0, "Available", "3")
+  cAvail["occupant_id"] = 0
+  aRows.Add(cAvail)
+  Dim cCrit As New Collection
+  cCrit["name"] = "miller"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "search by surname")
+  cCrit["name"] = "harold miller"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "search both name words")
+  cCrit["name"] = "harold carter"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 0, "search words must all match")
+  cCrit = New Collection
+  cCrit["veteran_only"] = True
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "veterans only")
+  cCrit = New Collection
+  cCrit["status"] = "Available"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "status filter")
+  cCrit = New Collection
+  cCrit["date_from"] = "1960"
+  cCrit["date_to"] = "1979"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "death in 1960s-70s is Carter")
+  cCrit = New Collection
+  cCrit["date_from"] = "1970"
+  cCrit["date_to"] = "1970"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "partial year range includes 1970-05-12")
+  cCrit = New Collection
+  cCrit["lot_no"] = "2"
+  CheckInt(Logic.FilterSearch(aRows, cCrit).Count, 1, "lot filter")
+
+  ' ---------------------------------------------------------------- CSV
+  CheckStr(Logic.HeadingField("Surname"), "last_name", "Surname heading")
+  CheckStr(Logic.HeadingField("DOB"), "birth_date", "DOB heading")
+  CheckStr(Logic.HeadingField("Date of Death"), "death_date", "Date of Death heading")
+  CheckStr(Logic.HeadingField("Lot #"), "lot_no", "Lot # heading")
+  CheckStr(Logic.HeadingField("Block"), "section", "Block heading")
+  CheckStr(Logic.HeadingField("Favourite colour"), "", "unknown heading blank")
+  CheckStr(Logic.DetectDelimiter("a;b;c;d"), ";", "semicolon delimiter")
+  CheckStr(Logic.DetectDelimiter("a" & Chr(9) & "b" & Chr(9) & "c"), Chr(9), "tab delimiter")
+  Dim aParsed As String[] = Logic.ParseCsvLine( "Miller," & Chr(34) & "John, Jr." & Chr(34) & ",1918", ",")
+  CheckInt(aParsed.Count, 3, "quoted comma field count")
+  CheckStr(aParsed[1], "John, Jr.", "quoted comma field value")
+
+  Dim aWarn As New String[]
+  Dim sCsvErr As String
+  Dim sCsv As String = "Surname,First Name,DOB,DOD,Lot,Grave," & "Section,Veteran,Status" & Chr(10) & "Doe,John,1900,1970-05-01,7,1,North,yes,Occupied" &
+    Chr(10) & "Smith,Jane,1910-03,1999,7,2,North,no,Occupied" & Chr(10)
+  Dim aImp As Variant[] = Logic.ParseCsv(sCsv, ByRef sCsvErr, aWarn)
+  CheckStr(sCsvErr, "", "variant-heading CSV parses")
+  CheckInt(aImp.Count, 2, "variant CSV row count")
+  If aImp.Count = 2 Then
+    CheckStr(Logic.SVal(aImp[0], "last_name"), "Doe", "imported surname")
+    CheckStr(Logic.SVal(aImp[0], "birth_date"), "1900", "imported partial birth")
+    CheckInt(Logic.IVal(aImp[0], "veteran"), 1, "imported veteran")
+    CheckInt(Logic.IVal(aImp[1], "veteran"), 0, "imported non-vet")
+  Endif
+  ' Semicolon + combined name + bad date warning.
+  aWarn = New String[]
+  Dim sCsv2 As String = "Name;Lot;Grave;Died" & Chr(10) & Chr(34) & "Brown, Alice M" & Chr(34) &
+    ";3;1;sometime" & Chr(10)
+  Dim aImp2 As Variant[] = Logic.ParseCsv(sCsv2, ByRef sCsvErr, aWarn)
+  CheckInt(aImp2.Count, 1, "semicolon CSV row count")
+  If aImp2.Count = 1 Then
+    CheckStr(Logic.SVal(aImp2[0], "last_name"), "Brown", "combined name surname")
+    CheckStr(Logic.SVal(aImp2[0], "first_name"), "Alice", "combined name first")
+    CheckStr(Logic.SVal(aImp2[0], "death_date"), "", "bad date blanked")
+  Endif
+  Check(aWarn.Count >= 1, "bad date warned, not silent")
+  ' Zero-row and junk files are friendly errors naming columns.
+  Dim aImp3 As Variant[] = Logic.ParseCsv( "first_name,last_name,lot_no" & Chr(10), ByRef sCsvErr, aWarn)
+  CheckInt(aImp3.Count, 0, "headings-only CSV zero rows")
+  Check(InStr(sCsvErr, "first_name") > 0 And InStr(sCsvErr, "no data rows") > 0, "zero-row error names columns")
+  Logic.ParseCsv("colour,size" & Chr(10) & "red,big" & Chr(10), ByRef sCsvErr, aWarn)
+  Check(InStr(sCsvErr, "colour") > 0, "junk CSV names columns")
+  Logic.ParseCsv("", ByRef sCsvErr, aWarn)
+  Check(sCsvErr <> "", "empty CSV is an error, not silent")
+
+  ' -------------------------------------------------------- cfg / backup
+  Dim cCfg As Collection = Logic.ParseCfg( "# comment" & Chr(10) & "last_db=/tmp/x.db" & Chr(10) & "last_tab=5" &
+    Chr(10) & "junk line" & Chr(10))
+  CheckStr(Logic.SVal(cCfg, "last_db"), "/tmp/x.db", "cfg last_db")
+  CheckStr(Logic.SVal(cCfg, "last_tab"), "5", "cfg last_tab")
+  Dim sCfg As String = Logic.BuildCfg(cCfg)
+  Check(InStr(sCfg, "last_db=/tmp/x.db") > 0, "cfg roundtrip")
+  Dim aTaken As String[] = ["plotkeeper-backup-2026-12-31.db"]
+  CheckStr(Logic.BackupName("plotkeeper.db", "2026-12-31", aTaken), "plotkeeper-backup-2026-12-31-2.db", "dated backup -2 suffix")
+  CheckStr(Logic.BackupName("plotkeeper.db", "2027-01-01", aTaken), "plotkeeper-backup-2027-01-01.db", "dated backup plain")
+
+  ' ------------------------------------------------- database roundtrip
+  Dim sDb As String = "/tmp/plotkeeper-test.db"
+  If Exist(sDb) Then Kill sDb
+  CheckStr(Data.OpenDb(sDb), "", "open fresh test db")
+  CheckInt(Data.CemeteryCount(), 0, "fresh db empty")
+  CheckStr(Data.GetMeta("app"), "PlotKeeper", "meta app")
+  CheckStr(Data.SeedDemo(), "", "seed demo")
+  CheckInt(Data.CemeteryCount(), 1, "demo cemeteries")
+  CheckInt(Data.SectionCount(), 2, "demo sections")
+  CheckInt(Data.LotCount(), 6, "demo lots")
+  CheckInt(Data.GraveCount(), 12, "demo graves")
+  CheckInt(Data.OccupantCount(), 6, "demo occupants")
+  CheckInt(Data.DeedCount(), 4, "demo deeds")
+  Check(Data.SeedDemo() <> "", "demo refuses non-empty db")
+
+  Dim aFlat As Variant[] = Data.FlatRows()
+  CheckInt(aFlat.Count, 12, "flat rows = graves (1 occupant each)")
+  Dim cAll As New Collection
+  CheckInt(Logic.FilterSearch(aFlat, cAll).Count, 12, "empty search shows all")
+  Dim cVet As New Collection
+  cVet["veteran_only"] = True
+  CheckInt(Logic.FilterSearch(aFlat, cVet).Count, 2, "demo veterans = 2")
+  Dim cAvail2 As New Collection
+  cAvail2["status"] = "Available"
+  CheckInt(Logic.FilterSearch(aFlat, cAvail2).Count, 3, "demo available = 3")
+  Dim cName2 As New Collection
+  cName2["name"] = "baker"
+  CheckInt(Logic.FilterSearch(aFlat, cName2).Count, 1, "maiden name search finds Eleanor")
+
+  ' Reports against hand counts.
+  Dim aRep As String[] = Logic.ReportLines("occupants", aFlat, Data.OwnerRows(), "test")
+  Check(HasLine(aRep, "6 occupant(s)."), "occupants report total")
+  aRep = Logic.ReportLines("available", aFlat, Data.OwnerRows(), "test")
+  Check(HasLine(aRep, "3 available grave space(s)."), "available report total")
+  aRep = Logic.ReportLines("veterans", aFlat, Data.OwnerRows(), "test")
+  Check(HasLine(aRep, "2 veteran(s)."), "veterans report total")
+  aRep = Logic.ReportLines("markers", aFlat, Data.OwnerRows(), "test")
+  Check(HasLine(aRep, "2 marker(s) needing attention."), "markers report total")
+  aRep = Logic.ReportLines("owners", aFlat, Data.OwnerRows(), "test")
+  ' 6 lots; 4 have one deed each, 2 have none -> 6 owner rows.
+  Check(CountContaining(aRep, "6 lot/deed record(s).") = 1, "owners report total")
+  Dim aLabels As String[] = Logic.GraveLabelLines(aFlat)
+  Check(CountContaining(aLabels, "Status:") = 12, "12 grave labels")
+
+  ' Map data: North Hill has 6 graves, bounds row 2 col 4.
+  Dim aSecs As Variant[] = Data.Sections()
+  Dim iNorth As Integer = 0, i As Integer
+  For i = 0 To aSecs.Count - 1
+    If Logic.SVal(aSecs[i], "name") = "North Hill" Then
+      iNorth = Logic.IVal(aSecs[i], "id")
+    Endif
+  Next
+  Dim aNorth As Variant[] = Data.GravesOfSection(iNorth)
+  CheckInt(aNorth.Count, 6, "North Hill graves")
+  Logic.GridBounds(aNorth, ByRef iMaxR, ByRef iMaxC)
+  CheckInt(iMaxR, 2, "North Hill map rows")
+  CheckInt(iMaxC, 4, "North Hill map cols")
+  Dim cCell As Collection = Logic.GraveAtCell(aNorth, 1, 1)
+  Check(cCell <> Null And InStr(Logic.SVal(cCell, "occupant_names"), "Miller") > 0, "map cell 1,1 is Miller")
+
+  ' CSV export -> parse -> import into a fresh db.
+  Dim sExport As String = Logic.ExportCsv(aFlat)
+  Check(InStr(sExport, "Miller") > 0, "export contains Miller")
+  aWarn = New String[]
+  Dim aRound As Variant[] = Logic.ParseCsv(sExport, ByRef sCsvErr, aWarn)
+  CheckStr(sCsvErr, "", "export re-parses")
+  CheckInt(aRound.Count, 12, "export row count")
+  Dim sDb2 As String = "/tmp/plotkeeper-test2.db"
+  If Exist(sDb2) Then Kill sDb2
+  CheckStr(Data.OpenDb(sDb2), "", "open second test db")
+  Dim cSum As Collection = Data.ImportRows(aRound, aWarn)
+  CheckInt(Logic.IVal(cSum, "occupants_added"), 6, "roundtrip occupants imported")
+  CheckInt(Data.GraveCount(), 12, "roundtrip graves")
+  CheckInt(Data.OccupantCount(), 6, "roundtrip occupant count")
+  CheckInt(Data.CemeteryCount(), 1, "roundtrip one cemetery")
+  CheckInt(Data.SectionCount(), 2, "roundtrip two sections")
+
+  ' CRUD + cascade delete on the second db.
+  Dim cNewCem As New Collection
+  cNewCem["name"] = "Delete Me Cemetery"
+  Dim iCem As Integer = Data.SaveCemetery(cNewCem, ByRef sErr)
+  Check(iCem > 0, "create cemetery")
+  Dim cNewSec As New Collection
+  cNewSec["cemetery_id"] = iCem
+  cNewSec["name"] = "Only Section"
+  Dim iSec As Integer = Data.SaveSection(cNewSec, ByRef sErr)
+  Dim cNewLot As New Collection
+  cNewLot["section_id"] = iSec
+  cNewLot["lot_no"] = "99"
+  Dim iLot As Integer = Data.SaveLot(cNewLot, ByRef sErr)
+  Dim cNewGrave As New Collection
+  cNewGrave["lot_id"] = iLot
+  cNewGrave["grave_no"] = "1"
+  cNewGrave["status"] = "Occupied"
+  Dim iGrave As Integer = Data.SaveGrave(cNewGrave, ByRef sErr)
+  Dim cNewOcc As New Collection
+  cNewOcc["grave_id"] = iGrave
+  cNewOcc["first_name"] = "Temp"
+  cNewOcc["last_name"] = "Person"
+  cNewOcc["birth_date"] = "1900"
+  cNewOcc["death_date"] = "1980"
+  Dim iOcc As Integer = Data.SaveOccupant(cNewOcc, ByRef sErr)
+  Check(iOcc > 0, "create occupant chain")
+  CheckInt(Data.OccupantCount(), 7, "occupant added")
+  CheckStr(Data.DeleteCemetery(iCem), "", "cascade delete cemetery")
+  CheckInt(Data.OccupantCount(), 6, "cascade removed occupant")
+  CheckInt(Data.CemeteryCount(), 1, "cascade removed cemetery")
+
+  ' Dated backup writes a real copy.
+  Dim sBackupErr As String
+  Dim sBackup As String = Data.DatedBackup("/tmp", ByRef sBackupErr)
+  Check(sBackup <> "" And Exist(sBackup), "dated backup written")
+  If sBackup <> "" And Exist(sBackup) Then Kill sBackup
+  Data.CloseDb()
+
+  Print ""
+  Print Str(iPass) & " passed, " & Str(iFail) & " failed"
+  If iFail > 0 Then Quit 1
+End
+
+Private Function HasLine(a As String[], sLine As String) As Boolean
+  Dim i As Integer
+  For i = 0 To a.Count - 1
+    If a[i] = sLine Then Return True
+  Next
+  Return False
+End
+
+Private Function CountContaining(a As String[], sPart As String) As Integer
+  Dim i As Integer, iCnt As Integer = 0
+  For i = 0 To a.Count - 1
+    If InStr(a[i], sPart) > 0 Then iCnt += 1
+  Next
+  Return iCnt
+End

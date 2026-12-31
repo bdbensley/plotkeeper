@@ -1,0 +1,8 @@
+# Gambas Project File 3.0
+Title=PlotKeeper Tests
+Startup=MTest
+Version=1.0.0
+Component=gb.db
+Component=gb.db.sqlite3
+Description="Headless tests for the PlotKeeper core (Data, Logic)"
+Authors="Brett Bensley and Mark Bensley"

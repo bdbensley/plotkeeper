@@ -1,0 +1,1425 @@
+' Gambas class file
+' PlotKeeper - Copyright (c) 2026 Brett Bensley and Mark Bensley.
+' See TERMS.txt: provided "as is", no warranty; verify cemetery
+' records and deeds yourself; not legal advice.
+' FMain - PlotKeeper main window. The layout lives in FMain.form
+' (designer-built): open it in the Gambas IDE and rearrange controls
+' as you like. This class only holds behaviour. All data access goes
+' through Data.module and all rules through Logic.module (both
+' GUI-free and unit-tested). Non-visual objects created in code: the
+' Printer and one Timer (screenshot mode). No network code anywhere.
+'
+' Tabs: Cemeteries & Sections, Lots & Deeds, Graves, Occupants,
+' Search, Map, Reports, About & terms.
+'
+' Command line:
+'   plotkeeper [datafile.db]     open that data file
+'   plotkeeper demo              open plotkeeper-demo.db
+'   plotkeeper --seed-demo=FILE  create FILE with demo records, exit
+'   plotkeeper --seed-real=FILE  create FILE clean and empty, exit
+'   plotkeeper FILE --tab=N --screenshot=OUT.png
+'   plotkeeper FILE --export-csv=OUT.csv
+'   plotkeeper FILE --import-csv=IN.csv   (prints a summary, exits)
+'   plotkeeper FILE --report=occupants|available|veterans|markers|owners
+'              --export-report=OUT.txt / --print-report-pdf=OUT.pdf
+'   plotkeeper FILE --export-labels=OUT.txt
+
+Private prn As Printer
+Private tmrShot As Timer
+Private sShotPath As String = ""
+Private aPrintLines As String[]
+Private bLoading As Boolean = False
+
+Private aCems As Variant[]
+Private aSecs As Variant[]
+Private aLots As Variant[]
+Private aDeeds As Variant[]
+Private aGraves As Variant[]
+Private aOccs As Variant[]
+Private aSearch As Variant[]
+Private aMapGraves As Variant[]
+
+Private iCemId As Integer = 0
+Private iSecId As Integer = 0
+Private iLotId As Integer = 0
+Private iDeedId As Integer = 0
+Private iGraveId As Integer = 0
+Private iOccId As Integer = 0
+
+' Map geometry, set by drwMap_Draw, used by the click handler.
+Private fMapX0 As Float = 44
+Private fMapY0 As Float = 30
+Private fMapCellW As Float = 60
+Private fMapCellH As Float = 44
+Private iMapMaxRow As Integer = 1
+Private iMapMaxCol As Integer = 1
+Private iMapSelGraveId As Integer = 0
+
+Public Sub _new()
+  prn = New Printer As "prn"
+  tmrShot = New Timer As "tmrShot"
+  tmrShot.Delay = 900
+End
+
+' ---------------------------------------------------------------- startup
+Public Sub Form_Open()
+  Dim sDbArg As String = "", sSeedDemo As String = ""
+  Dim sSeedReal As String = "", sImportCsv As String = ""
+  Dim sReportPdf As String = "", sExportCsv As String = ""
+  Dim sExportReport As String = "", sExportLabels As String = ""
+  Dim sReportKind As String = "occupants"
+  Dim iTab As Integer = -1, i As Integer
+  For i = 1 To Application.Args.Count - 1
+    Dim sArg As String = Application.Args[i]
+    If Left(sArg, 12) = "--seed-demo=" Then
+      sSeedDemo = Mid(sArg, 13)
+    Else If Left(sArg, 12) = "--seed-real=" Then
+      sSeedReal = Mid(sArg, 13)
+    Else If Left(sArg, 6) = "--tab=" Then
+      iTab = CInt(Val(Mid(sArg, 7)))
+    Else If Left(sArg, 13) = "--screenshot=" Then
+      sShotPath = Mid(sArg, 14)
+    Else If Left(sArg, 19) = "--print-report-pdf=" Then
+      sReportPdf = Mid(sArg, 20)
+    Else If Left(sArg, 13) = "--export-csv=" Then
+      sExportCsv = Mid(sArg, 14)
+    Else If Left(sArg, 13) = "--import-csv=" Then
+      sImportCsv = Mid(sArg, 14)
+    Else If Left(sArg, 16) = "--export-report=" Then
+      sExportReport = Mid(sArg, 17)
+    Else If Left(sArg, 16) = "--export-labels=" Then
+      sExportLabels = Mid(sArg, 17)
+    Else If Left(sArg, 9) = "--report=" Then
+      sReportKind = Mid(sArg, 10)
+    Else If Left(sArg, 2) <> "--" Then
+      sDbArg = sArg
+    Endif
+  Next
+
+  If sSeedDemo <> "" Then
+    Dim sErr As String = Data.OpenDb(sSeedDemo)
+    If sErr <> "" Then
+      Print "seed-demo failed: " & sErr
+      Quit
+    Endif
+    sErr = Data.SeedDemo()
+    If sErr <> "" Then
+      Print "seed-demo: " & sErr
+    Else
+      Print "demo database written: " & sSeedDemo & " (" & Str(Data.CemeteryCount()) & " cemetery, " &
+        Str(Data.SectionCount()) & " sections, " & Str(Data.LotCount()) &
+        " lots, " & Str(Data.GraveCount()) & " grave spaces, " & Str(Data.OccupantCount()) & " occupants, " &
+        Str(Data.DeedCount()) & " deeds)"
+    Endif
+    Data.CloseDb()
+    Quit
+  Endif
+
+  If sSeedReal <> "" Then
+    Dim sErr2 As String = Data.OpenDb(sSeedReal)
+    If sErr2 <> "" Then
+      Print "seed-real failed: " & sErr2
+      Quit
+    Endif
+    Print "clean database written: " & sSeedReal & " (" & Str(Data.CemeteryCount()) & " cemeteries)"
+    Data.CloseDb()
+    Quit
+  Endif
+
+  Dim cCfg As Collection = ReadCfg()
+  Dim sPath As String = ResolveDbPath(sDbArg, cCfg)
+  Dim sOpenErr As String = Data.OpenDb(sPath)
+  If sOpenErr <> "" Then
+    Message.Error(sOpenErr & Chr(10) & Chr(10) & "Pick another database from File > Open another database, " &
+      "or check that the folder is writable.")
+    lblStatus.Text = sOpenErr
+    Return
+  Endif
+
+  cmbGraveStatus.List = Logic.StatusList()
+  cmbGraveMarker.List = Logic.MarkerTypeList()
+  cmbGraveCond.List = Logic.MarkerConditionList()
+  Dim aSearchStatus As String[] = ["Any"]
+  Dim sSt As String
+  For Each sSt In Logic.StatusList()
+    aSearchStatus.Add(sSt)
+  Next
+  cmbSearchStatus.List = aSearchStatus
+  cmbSearchStatus.Index = 0
+  cmbReportKind.List = Logic.ReportKindList()
+  cmbReportKind.Index = 0
+  txtAbout.Text = AboutText()
+  RefreshAll()
+  If iTab >= 0 Then
+    tabs.Index = Max(0, Min(7, iTab))
+  Else If Logic.IVal(cCfg, "last_tab") >= 0 Then
+    tabs.Index = Max(0, Min(7, Logic.IVal(cCfg, "last_tab")))
+  Endif
+  StatusDb()
+  WriteCfg()
+
+  If sImportCsv <> "" Then
+    Print ImportCsvFile(sImportCsv)
+    Quit
+  Endif
+  If sExportCsv <> "" Then
+    File.Save(sExportCsv, Logic.ExportCsv(Data.FlatRows()))
+    Print "CSV export written: " & sExportCsv
+    Quit
+  Endif
+  If sExportReport <> "" Then
+    File.Save(sExportReport, ReportText(sReportKind))
+    Print "report written: " & sExportReport
+    Quit
+  Endif
+  If sExportLabels <> "" Then
+    File.Save(sExportLabels, Logic.GraveLabelLines(Data.FlatRows()).Join(Chr(10)) & Chr(10))
+    Print "grave labels written: " & sExportLabels
+    Quit
+  Endif
+  If sReportPdf <> "" Then
+    PrintLinesPdf(Logic.ReportLines(sReportKind, Data.FlatRows(), Data.OwnerRows(), DbLabel()), sReportPdf)
+    Print "report PDF written: " & sReportPdf
+    Quit
+  Endif
+  If sShotPath <> "" Then
+    Me.Move(0, 0)
+    tmrShot.Start()
+  Endif
+End
+
+Public Sub Form_Close()
+  WriteCfg()
+End
+
+Public Sub tmrShot_Timer()
+  tmrShot.Stop()
+  Dim p As Picture = Desktop.Screenshot()
+  p.Save(sShotPath)
+  Print "screenshot " & Str(Me.W) & "x" & Str(Me.H) & " -> " & sShotPath
+  Flush
+  Quit
+End
+
+' Data file choice: explicit argument; "demo" for the demo file
+' beside the program; else the last database from plotkeeper.cfg
+' when it still exists; else plotkeeper.db beside the program if
+' one is already there; else ~/plotkeeper-data/plotkeeper.db
+' (created clean and empty on first run).
+Private Function ResolveDbPath(sArg As String, cCfg As Collection) As String
+  If sArg = "demo" Then
+    Return Application.Path &/ "plotkeeper-demo.db"
+  Endif
+  If sArg <> "" Then Return sArg
+  Dim sLast As String = Trim(Logic.SVal(cCfg, "last_db"))
+  If sLast <> "" And Exist(sLast) Then Return sLast
+  Dim sBeside As String = Application.Path &/ "plotkeeper.db"
+  If Exist(sBeside) Then Return sBeside
+  Return User.Home &/ "plotkeeper-data" &/ "plotkeeper.db"
+End
+
+' ------------------------------------------------------------- cfg file
+Private Function CfgPath() As String
+  Return Application.Path &/ "plotkeeper.cfg"
+End
+
+Private Function ReadCfg() As Collection
+  If Exist(CfgPath()) Then
+    Try Return Logic.ParseCfg(File.Load(CfgPath()))
+  Endif
+  Return New Collection
+End
+
+Private Sub WriteCfg()
+  If Not Data.IsOpen() Then Return
+  Dim c As New Collection
+  c["last_db"] = Data.DbPath
+  c["last_tab"] = Str(tabs.Index)
+  c["last_section_id"] = Str(ComboId(cmbMapSection))
+  Try File.Save(CfgPath(), Logic.BuildCfg(c))
+End
+
+Private Sub Status(sMsg As String)
+  lblStatus.Text = sMsg
+End
+
+Private Function DbLabel() As String
+  Dim sKind As String = "Real records"
+  If Data.GetMeta("demo") = "1" Then sKind = "DEMO records (fictional)"
+  Return sKind & " - " & Data.DbPath
+End
+
+Private Sub StatusDb()
+  Me.Text = "PlotKeeper - Small Cemetery Records  [" & Data.DbPath & "]"
+  Status(DbLabel() & "  |  " & Str(Data.CemeteryCount()) & " cemetery(ies), " & Str(Data.LotCount()) &
+    " lot(s), " & Str(Data.GraveCount()) & " grave space(s), " & Str(Data.OccupantCount()) & " occupant(s). Offline: nothing leaves this computer.")
+End
+
+Private Sub FriendlyError(sWhat As String)
+  Message.Error(sWhat & " did not work." & Chr(10) & Chr(10) & "Details: " & Error.Text & Chr(10) &
+    Chr(10) & "Your saved records are still in " & Data.DbPath & ". " & "If this keeps happening, back up that file (File > Back up " &
+    "database now) before trying anything else.")
+End
+
+' ---------------------------------------------------------- combo helpers
+' Parent-picker combos hold "id - label" lines.
+Private Function ComboId(cmb As ComboBox) As Integer
+  Dim s As String = Trim(cmb.Text)
+  Dim iPos As Integer = InStr(s, " - ")
+  If iPos > 1 Then Return CInt(Val(Left(s, iPos - 1)))
+  Return 0
+End
+
+Private Sub SetComboId(cmb As ComboBox, iId As Integer)
+  ' Ids ride in the combo Tag (FillCombo puts them there); reading
+  ' cmb.List back is not reliable across toolkits.
+  If IsNull(cmb.Tag) Then Return
+  Dim aIds As Integer[] = cmb.Tag
+  Dim i As Integer
+  For i = 0 To aIds.Count - 1
+    If aIds[i] = iId Then
+      cmb.Index = i
+      Return
+    Endif
+  Next
+  If aIds.Count > 0 Then cmb.Index = 0
+End
+
+Private Sub FillCombo(cmb As ComboBox, aRows As Variant[], sLabelFn As String, iKeepId As Integer)
+  Dim a As New String[]
+  Dim aIds As New Integer[]
+  Dim i As Integer
+  For i = 0 To aRows.Count - 1
+    a.Add(Str(Logic.IVal(aRows[i], "id")) & " - " & RowLabel(aRows[i], sLabelFn))
+    aIds.Add(Logic.IVal(aRows[i], "id"))
+  Next
+  cmb.List = a
+  cmb.Tag = aIds
+  If iKeepId > 0 Then
+    SetComboId(cmb, iKeepId)
+  Else If a.Count > 0 Then
+    cmb.Index = 0
+  Endif
+End
+
+Private Function RowLabel(c As Collection, sKind As String) As String
+  Select Case sKind
+    Case "cemetery"
+      Return Logic.SVal(c, "name")
+    Case "section"
+      Dim s As String = Logic.SVal(c, "name")
+      If Trim(Logic.SVal(c, "cemetery_name")) <> "" Then
+        s &= " (" & Trim(Logic.SVal(c, "cemetery_name")) & ")"
+      Endif
+      Return s
+    Case "lot"
+      Dim s2 As String = "Lot " & Logic.SVal(c, "lot_no")
+      If Trim(Logic.SVal(c, "section_name")) <> "" Then
+        s2 &= ", " & Trim(Logic.SVal(c, "section_name"))
+      Endif
+      If Trim(Logic.SVal(c, "owner_name")) <> "" Then
+        s2 &= " - " & Trim(Logic.SVal(c, "owner_name"))
+      Endif
+      Return s2
+    Case "grave"
+      Dim s3 As String = "Grave " & Logic.SVal(c, "grave_no") & ", Lot " & Logic.SVal(c, "lot_no")
+      If Trim(Logic.SVal(c, "section_name")) <> "" Then
+        s3 &= ", " & Trim(Logic.SVal(c, "section_name"))
+      Endif
+      s3 &= " [" & Logic.NormalizeStatus(Logic.SVal(c, "status")) & "]"
+      If Trim(Logic.SVal(c, "occupant_names")) <> "" Then
+        s3 &= " " & Trim(Logic.SVal(c, "occupant_names"))
+      Endif
+      Return s3
+  End Select
+  Return ""
+End
+
+' ---------------------------------------------------------------- refresh
+Private Sub RefreshAll()
+    Dim iKeepMapSection As Integer = ComboId(cmbMapSection)
+    aCems = Data.Cemeteries()
+    aSecs = Data.Sections()
+    aLots = Data.Lots()
+    aDeeds = Data.Deeds()
+    aGraves = Data.Graves()
+    aOccs = Data.Occupants()
+    bLoading = True
+    FillList(lstCem, aCems, "cemetery", iCemId)
+    FillList(lstSec, aSecs, "section", iSecId)
+    FillList(lstLot, aLots, "lot", iLotId)
+    FillList(lstDeed, aDeeds, "deed", iDeedId)
+    FillList(lstGrave, aGraves, "grave", iGraveId)
+    FillList(lstOcc, aOccs, "occupant", iOccId)
+    FillCombo(cmbSecCemetery, aCems, "cemetery", ComboId(cmbSecCemetery))
+    FillCombo(cmbLotSection, aSecs, "section", ComboId(cmbLotSection))
+    FillCombo(cmbDeedLot, aLots, "lot", ComboId(cmbDeedLot))
+    FillCombo(cmbGraveLot, aLots, "lot", ComboId(cmbGraveLot))
+    FillCombo(cmbOccGrave, aGraves, "grave", ComboId(cmbOccGrave))
+    FillCombo(cmbMapSection, aSecs, "section", iKeepMapSection)
+    bLoading = False
+    ShowSelected()
+    RefreshSearch()
+    RefreshMap()
+    RefreshReport()
+    StatusDb()
+  Catch
+    bLoading = False
+    FriendlyError("Loading the records")
+End
+
+Private Sub FillList(lst As ListBox, aRows As Variant[], sKind As String, iKeepId As Integer)
+  lst.Clear()
+  Dim i As Integer, iSel As Integer = -1
+  For i = 0 To aRows.Count - 1
+    lst.Add(ListLabel(aRows[i], sKind))
+    If Logic.IVal(aRows[i], "id") = iKeepId Then iSel = i
+  Next
+  If aRows.Count > 0 Then
+    lst.Index = Max(0, iSel)
+  Endif
+End
+
+Private Function ListLabel(c As Collection, sKind As String) As String
+  Select Case sKind
+    Case "cemetery"
+      Dim s As String = Logic.SVal(c, "name")
+      Dim sWhere As String = Trim(Logic.SVal(c, "town"))
+      If Trim(Logic.SVal(c, "state")) <> "" Then
+        If sWhere <> "" Then sWhere &= ", "
+        sWhere &= Trim(Logic.SVal(c, "state"))
+      Endif
+      If sWhere <> "" Then s &= " - " & sWhere
+      Return s
+    Case "section"
+      Return RowLabel(c, "section")
+    Case "lot"
+      Return RowLabel(c, "lot")
+    Case "deed"
+      Dim s2 As String = "Lot " & Logic.SVal(c, "lot_no")
+      If Trim(Logic.SVal(c, "section_name")) <> "" Then
+        s2 &= " (" & Trim(Logic.SVal(c, "section_name")) & ")"
+      Endif
+      If Trim(Logic.SVal(c, "owner_name")) <> "" Then
+        s2 &= " - " & Trim(Logic.SVal(c, "owner_name"))
+      Endif
+      If Trim(Logic.SVal(c, "deed_no")) <> "" Then
+        s2 &= " [deed " & Trim(Logic.SVal(c, "deed_no")) & "]"
+      Endif
+      Return s2
+    Case "grave"
+      Return RowLabel(c, "grave")
+    Case "occupant"
+      Dim s3 As String = Logic.SortName(c)
+      Dim sLife As String = Logic.LifeDatesText(c)
+      If sLife <> "" Then s3 &= "  " & sLife
+      If Logic.BVal(c, "veteran") Then s3 &= "  [veteran]"
+      s3 &= "  - Lot " & Logic.SVal(c, "lot_no") & ", Grave " & Logic.SVal(c, "grave_no")
+      Return s3
+  End Select
+  Return ""
+End
+
+Private Function SelectedRow(lst As ListBox, aRows As Variant[]) As Collection
+  Dim i As Integer = lst.Index
+  If i >= 0 And i < aRows.Count Then Return aRows[i]
+  Return Null
+End
+
+' Show the currently selected record of each kind in its form.
+Private Sub ShowSelected()
+  ShowCemetery(SelectedRow(lstCem, aCems))
+  ShowSection(SelectedRow(lstSec, aSecs))
+  ShowLot(SelectedRow(lstLot, aLots))
+  ShowDeed(SelectedRow(lstDeed, aDeeds))
+  ShowGrave(SelectedRow(lstGrave, aGraves))
+  ShowOccupant(SelectedRow(lstOcc, aOccs))
+End
+
+' -------------------------------------------------------------- cemeteries
+Private Sub ShowCemetery(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iCemId = 0
+    txtCemName.Text = ""
+    txtCemTown.Text = ""
+    txtCemState.Text = ""
+    txtCemNotes.Text = ""
+  Else
+    iCemId = Logic.IVal(c, "id")
+    txtCemName.Text = Logic.SVal(c, "name")
+    txtCemTown.Text = Logic.SVal(c, "town")
+    txtCemState.Text = Logic.SVal(c, "state")
+    txtCemNotes.Text = Logic.SVal(c, "notes")
+  Endif
+  bLoading = False
+End
+
+Public Sub lstCem_Click()
+  If bLoading Then Return
+  ShowCemetery(SelectedRow(lstCem, aCems))
+End
+
+Public Sub btnCemNew_Click()
+  ShowCemetery(Null)
+  tabs.Index = 0
+  txtCemName.SetFocus()
+  Status("New cemetery: type its name, then press Save cemetery.")
+End
+
+Public Sub btnCemSave_Click()
+    Dim c As New Collection
+    c["id"] = iCemId
+    c["name"] = txtCemName.Text
+    c["town"] = txtCemTown.Text
+    c["state"] = txtCemState.Text
+    c["notes"] = txtCemNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveCemetery(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This cemetery is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iCemId = iId
+    RefreshAll()
+    Status("Cemetery saved. " & DbLabel())
+  Catch
+    FriendlyError("Saving the cemetery")
+End
+
+Public Sub btnCemDelete_Click()
+  DeleteRecord("cemetery", iCemId, txtCemName.Text)
+End
+
+' ---------------------------------------------------------------- sections
+Private Sub ShowSection(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iSecId = 0
+    txtSecName.Text = ""
+    txtSecNotes.Text = ""
+    If iCemId > 0 Then SetComboId(cmbSecCemetery, iCemId)
+  Else
+    iSecId = Logic.IVal(c, "id")
+    SetComboId(cmbSecCemetery, Logic.IVal(c, "cemetery_id"))
+    txtSecName.Text = Logic.SVal(c, "name")
+    txtSecNotes.Text = Logic.SVal(c, "notes")
+  Endif
+  bLoading = False
+End
+
+Public Sub lstSec_Click()
+  If bLoading Then Return
+  ShowSection(SelectedRow(lstSec, aSecs))
+End
+
+Public Sub btnSecNew_Click()
+  ShowSection(Null)
+  txtSecName.SetFocus()
+  Status("New section: pick its cemetery, name it, press Save section.")
+End
+
+Public Sub btnSecSave_Click()
+    Dim c As New Collection
+    c["id"] = iSecId
+    c["cemetery_id"] = ComboId(cmbSecCemetery)
+    c["name"] = txtSecName.Text
+    c["notes"] = txtSecNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveSection(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This section is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iSecId = iId
+    RefreshAll()
+    Status("Section saved. " & DbLabel())
+  Catch
+    FriendlyError("Saving the section")
+End
+
+Public Sub btnSecDelete_Click()
+  DeleteRecord("section", iSecId, txtSecName.Text)
+End
+
+' -------------------------------------------------------------------- lots
+Private Sub ShowLot(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iLotId = 0
+    txtLotNo.Text = ""
+    txtLotOwner.Text = ""
+    txtLotDeedNo.Text = ""
+    txtLotDeedDate.Text = ""
+    txtLotPrice.Text = ""
+    txtLotNotes.Text = ""
+    If iSecId > 0 Then SetComboId(cmbLotSection, iSecId)
+  Else
+    iLotId = Logic.IVal(c, "id")
+    SetComboId(cmbLotSection, Logic.IVal(c, "section_id"))
+    txtLotNo.Text = Logic.SVal(c, "lot_no")
+    txtLotOwner.Text = Logic.SVal(c, "owner_name")
+    txtLotDeedNo.Text = Logic.SVal(c, "deed_no")
+    txtLotDeedDate.Text = Logic.SVal(c, "deed_date")
+    txtLotPrice.Text = IIf(Logic.FVal(c, "price_paid") = 0, "", Format(Logic.FVal(c, "price_paid"), "0.00"))
+    txtLotNotes.Text = Logic.SVal(c, "notes")
+  Endif
+  bLoading = False
+End
+
+Public Sub lstLot_Click()
+  If bLoading Then Return
+  ShowLot(SelectedRow(lstLot, aLots))
+End
+
+Public Sub btnLotNew_Click()
+  ShowLot(Null)
+  txtLotNo.SetFocus()
+  Status("New lot: pick its section, give it the number from " & "the plat map, then press Save lot.")
+End
+
+Public Sub btnLotSave_Click()
+    Dim sPriceErr As String
+    Dim fPrice As Float = Logic.ParseMoney(txtLotPrice.Text, ByRef sPriceErr)
+    If sPriceErr <> "" Then
+      Message.Warning("This lot is not saved yet:" & Chr(10) & Chr(10) & sPriceErr)
+      Return
+    Endif
+    Dim iSectionId As Integer = ComboId(cmbLotSection)
+    Dim cDup As Collection = Logic.FindDuplicateLot( Data.LotsOf(iSectionId), iLotId, txtLotNo.Text)
+    If cDup <> Null Then
+      If Message.Question("This section already has a Lot " & Trim(txtLotNo.Text) & " (owner: " & IIf(Trim(Logic.SVal(cDup, "owner_name")) = "", "not recorded", Trim(Logic.SVal(cDup, "owner_name"))) &
+        ")." & Chr(10) & Chr(10) & "Save another lot with the same number anyway?", "Save anyway", "Cancel") <> 1 Then Return
+    Endif
+    Dim c As New Collection
+    c["id"] = iLotId
+    c["section_id"] = iSectionId
+    c["lot_no"] = txtLotNo.Text
+    c["owner_name"] = txtLotOwner.Text
+    c["deed_no"] = txtLotDeedNo.Text
+    c["deed_date"] = txtLotDeedDate.Text
+    c["price_paid"] = fPrice
+    c["notes"] = txtLotNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveLot(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This lot is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iLotId = iId
+    RefreshAll()
+    Status("Lot saved. " & DbLabel())
+  Catch
+    FriendlyError("Saving the lot")
+End
+
+Public Sub btnLotDelete_Click()
+  DeleteRecord("lot", iLotId, "Lot " & txtLotNo.Text)
+End
+
+' ------------------------------------------------------------------- deeds
+Private Sub ShowDeed(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iDeedId = 0
+    txtDeedOwner.Text = ""
+    txtDeedNo.Text = ""
+    txtDeedDate.Text = ""
+    txtDeedPrice.Text = ""
+    txtDeedNotes.Text = ""
+    If iLotId > 0 Then SetComboId(cmbDeedLot, iLotId)
+  Else
+    iDeedId = Logic.IVal(c, "id")
+    SetComboId(cmbDeedLot, Logic.IVal(c, "lot_id"))
+    txtDeedOwner.Text = Logic.SVal(c, "owner_name")
+    txtDeedNo.Text = Logic.SVal(c, "deed_no")
+    txtDeedDate.Text = Logic.SVal(c, "deed_date")
+    txtDeedPrice.Text = IIf(Logic.FVal(c, "price_paid") = 0, "", Format(Logic.FVal(c, "price_paid"), "0.00"))
+    txtDeedNotes.Text = Logic.SVal(c, "notes")
+  Endif
+  bLoading = False
+End
+
+Public Sub lstDeed_Click()
+  If bLoading Then Return
+  ShowDeed(SelectedRow(lstDeed, aDeeds))
+End
+
+Public Sub btnDeedNew_Click()
+  ShowDeed(Null)
+  txtDeedOwner.SetFocus()
+  Status("New deed record: pick the lot, type the owner and " & "deed details, then press Save deed.")
+End
+
+Public Sub btnDeedSave_Click()
+    Dim sPriceErr As String
+    Dim fPrice As Float = Logic.ParseMoney(txtDeedPrice.Text, ByRef sPriceErr)
+    If sPriceErr <> "" Then
+      Message.Warning("This deed is not saved yet:" & Chr(10) & Chr(10) & sPriceErr)
+      Return
+    Endif
+    Dim c As New Collection
+    c["id"] = iDeedId
+    c["lot_id"] = ComboId(cmbDeedLot)
+    c["owner_name"] = txtDeedOwner.Text
+    c["deed_no"] = txtDeedNo.Text
+    c["deed_date"] = txtDeedDate.Text
+    c["price_paid"] = fPrice
+    c["notes"] = txtDeedNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveDeed(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This deed is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iDeedId = iId
+    RefreshAll()
+    Status("Deed saved. Verify ownership against the actual " & "deed before relying on it.")
+  Catch
+    FriendlyError("Saving the deed")
+End
+
+Public Sub btnDeedDelete_Click()
+  DeleteRecord("deed", iDeedId, "deed " & txtDeedNo.Text & " (" & txtDeedOwner.Text & ")")
+End
+
+' ------------------------------------------------------------------ graves
+Private Sub ShowGrave(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iGraveId = 0
+    txtGraveNo.Text = ""
+    spnGraveRow.Value = 0
+    spnGraveCol.Value = 0
+    cmbGraveStatus.Text = "Unknown"
+    cmbGraveMarker.Text = ""
+    cmbGraveCond.Text = ""
+    txtGravePhoto.Text = ""
+    txtGraveNotes.Text = ""
+    If iLotId > 0 Then SetComboId(cmbGraveLot, iLotId)
+  Else
+    iGraveId = Logic.IVal(c, "id")
+    SetComboId(cmbGraveLot, Logic.IVal(c, "lot_id"))
+    txtGraveNo.Text = Logic.SVal(c, "grave_no")
+    spnGraveRow.Value = Logic.IVal(c, "row_no")
+    spnGraveCol.Value = Logic.IVal(c, "col_no")
+    cmbGraveStatus.Text = Logic.NormalizeStatus(Logic.SVal(c, "status"))
+    cmbGraveMarker.Text = Logic.SVal(c, "marker_type")
+    cmbGraveCond.Text = Logic.SVal(c, "marker_condition")
+    txtGravePhoto.Text = Logic.SVal(c, "photo_path")
+    txtGraveNotes.Text = Logic.SVal(c, "notes")
+  Endif
+  bLoading = False
+End
+
+Public Sub lstGrave_Click()
+  If bLoading Then Return
+  ShowGrave(SelectedRow(lstGrave, aGraves))
+End
+
+Public Sub btnGraveNew_Click()
+  ShowGrave(Null)
+  txtGraveNo.SetFocus()
+  Status("New grave space: pick its lot, number it, set the " & "status and map row/column, then press Save grave space.")
+End
+
+Public Sub btnGravePhoto_Click()
+    Dialog.Title = "Pick a photo of this grave space"
+    Dialog.Filter = ["*.jpg;*.jpeg;*.png", "Photos (*.jpg, *.png)", "*.*", "All files"]
+    If Dialog.OpenFile() Then Return
+    txtGravePhoto.Text = Dialog.Path
+  Catch
+    FriendlyError("Picking a photo")
+End
+
+Public Sub btnGraveSave_Click()
+    Dim iLot As Integer = ComboId(cmbGraveLot)
+    Dim aSiblings As Variant[] = Data.GravesOfLot(iLot)
+    Dim cDup As Collection = Logic.FindDuplicateGrave( aSiblings, iGraveId, txtGraveNo.Text)
+    If cDup <> Null Then
+      If Message.Question("This lot already has a Grave " & Trim(txtGraveNo.Text) & " (" & Logic.NormalizeStatus(Logic.SVal(cDup, "status")) &
+        ")." & Chr(10) & Chr(10) & "Save another grave space with the same number anyway?", "Save anyway", "Cancel") <> 1 Then Return
+    Endif
+    ' Map-cell conflict is checked across the whole section.
+    If spnGraveRow.Value > 0 And spnGraveCol.Value > 0 Then
+      Dim iSectionId As Integer = 0
+      Dim i As Integer
+      For i = 0 To aLots.Count - 1
+        If Logic.IVal(aLots[i], "id") = iLot Then
+          iSectionId = Logic.IVal(aLots[i], "section_id")
+        Endif
+      Next
+      If iSectionId > 0 Then
+        Dim cCell As Collection = Logic.FindCellConflict( Data.GravesOfSection(iSectionId), iGraveId, spnGraveRow.Value, spnGraveCol.Value)
+        If cCell <> Null Then
+          If Message.Question("Map row " & Str(spnGraveRow.Value) & ", column " & Str(spnGraveCol.Value) & " already holds Grave " &
+            Logic.SVal(cCell, "grave_no") & " of Lot " & Logic.SVal(cCell, "lot_no") & " in this section." &
+            Chr(10) & Chr(10) & "Put this grave space in the same map cell anyway? " &
+            "Only one of them can be drawn there.", "Save anyway", "Cancel") <> 1 Then Return
+        Endif
+      Endif
+    Endif
+    Dim c As New Collection
+    c["id"] = iGraveId
+    c["lot_id"] = iLot
+    c["grave_no"] = txtGraveNo.Text
+    c["row_no"] = spnGraveRow.Value
+    c["col_no"] = spnGraveCol.Value
+    c["status"] = cmbGraveStatus.Text
+    c["marker_type"] = cmbGraveMarker.Text
+    c["marker_condition"] = cmbGraveCond.Text
+    c["photo_path"] = txtGravePhoto.Text
+    c["notes"] = txtGraveNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveGrave(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This grave space is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iGraveId = iId
+    RefreshAll()
+    Status("Grave space saved. " & DbLabel())
+  Catch
+    FriendlyError("Saving the grave space")
+End
+
+Public Sub btnGraveDelete_Click()
+  DeleteRecord("grave", iGraveId, "Grave " & txtGraveNo.Text)
+End
+
+' --------------------------------------------------------------- occupants
+Private Sub ShowOccupant(c As Collection)
+  bLoading = True
+  If c = Null Then
+    iOccId = 0
+    txtOccFirst.Text = ""
+    txtOccMiddle.Text = ""
+    txtOccLast.Text = ""
+    txtOccMaiden.Text = ""
+    txtOccBirth.Text = ""
+    txtOccDeath.Text = ""
+    txtOccBurial.Text = ""
+    chkOccVeteran.Value = False
+    txtOccBranch.Text = ""
+    txtOccNotes.Text = ""
+    lblOccAge.Text = ""
+    If iGraveId > 0 Then SetComboId(cmbOccGrave, iGraveId)
+  Else
+    iOccId = Logic.IVal(c, "id")
+    SetComboId(cmbOccGrave, Logic.IVal(c, "grave_id"))
+    txtOccFirst.Text = Logic.SVal(c, "first_name")
+    txtOccMiddle.Text = Logic.SVal(c, "middle_name")
+    txtOccLast.Text = Logic.SVal(c, "last_name")
+    txtOccMaiden.Text = Logic.SVal(c, "maiden_name")
+    txtOccBirth.Text = Logic.SVal(c, "birth_date")
+    txtOccDeath.Text = Logic.SVal(c, "death_date")
+    txtOccBurial.Text = Logic.SVal(c, "burial_date")
+    chkOccVeteran.Value = Logic.BVal(c, "veteran")
+    txtOccBranch.Text = Logic.SVal(c, "branch")
+    txtOccNotes.Text = Logic.SVal(c, "notes")
+    UpdateAgeLabel()
+  Endif
+  bLoading = False
+End
+
+Private Sub UpdateAgeLabel()
+  Dim sAge As String = Logic.AgeText(txtOccBirth.Text, txtOccDeath.Text)
+  If sAge <> "" Then
+    lblOccAge.Text = "Age at death: " & sAge
+  Else
+    lblOccAge.Text = ""
+  Endif
+End
+
+Public Sub txtOccBirth_Change()
+  UpdateAgeLabel()
+End
+
+Public Sub txtOccDeath_Change()
+  UpdateAgeLabel()
+End
+
+Public Sub lstOcc_Click()
+  If bLoading Then Return
+  ShowOccupant(SelectedRow(lstOcc, aOccs))
+End
+
+Public Sub btnOccNew_Click()
+  ShowOccupant(Null)
+  txtOccFirst.SetFocus()
+  Status("New occupant: pick the grave space, type the name " & "and dates, then press Save occupant.")
+End
+
+Public Sub btnOccSave_Click()
+    Dim c As New Collection
+    c["id"] = iOccId
+    c["grave_id"] = ComboId(cmbOccGrave)
+    c["first_name"] = txtOccFirst.Text
+    c["middle_name"] = txtOccMiddle.Text
+    c["last_name"] = txtOccLast.Text
+    c["maiden_name"] = txtOccMaiden.Text
+    c["birth_date"] = txtOccBirth.Text
+    c["death_date"] = txtOccDeath.Text
+    c["burial_date"] = txtOccBurial.Text
+    c["veteran"] = IIf(chkOccVeteran.Value, 1, 0)
+    c["branch"] = txtOccBranch.Text
+    c["notes"] = txtOccNotes.Text
+    Dim sErr As String
+    Dim iId As Integer = Data.SaveOccupant(c, ByRef sErr)
+    If iId = 0 Then
+      Message.Warning("This occupant is not saved yet:" & Chr(10) & Chr(10) & sErr)
+      Return
+    Endif
+    iOccId = iId
+    RefreshAll()
+    Status("Occupant saved. " & DbLabel())
+  Catch
+    FriendlyError("Saving the occupant")
+End
+
+Public Sub btnOccDelete_Click()
+  DeleteRecord("occupant", iOccId, Trim(txtOccFirst.Text & " " & txtOccLast.Text))
+End
+
+' ------------------------------------------------------------------ delete
+Private Sub DeleteRecord(sKind As String, iId As Integer, sWhat As String)
+    If iId = 0 Then
+      Message.Warning("Nothing to delete: this " & sKind & " has not been saved yet.")
+      Return
+    Endif
+    Dim sName As String = Trim(sWhat)
+    If sName = "" Then sName = "(unnamed)"
+    Dim sChildren As String = Data.ChildCounts(sKind, iId)
+    Dim sMsg As String = "Delete the " & sKind & " '" & sName & "' for good?"
+    If sChildren <> "" Then
+      sMsg &= Chr(10) & Chr(10) & "This also deletes everything " & "under it: " & sChildren & "."
+    Endif
+    sMsg &= Chr(10) & Chr(10) & "There is no undo. A backup copy is the only way back " &
+      "(File > Back up database now)."
+    If Message.Question(sMsg, "Delete", "Cancel") <> 1 Then Return
+    Dim sErr As String
+    Select Case sKind
+      Case "cemetery"
+        sErr = Data.DeleteCemetery(iId)
+        iCemId = 0
+      Case "section"
+        sErr = Data.DeleteSection(iId)
+        iSecId = 0
+      Case "lot"
+        sErr = Data.DeleteLot(iId)
+        iLotId = 0
+      Case "deed"
+        sErr = Data.DeleteDeed(iId)
+        iDeedId = 0
+      Case "grave"
+        sErr = Data.DeleteGrave(iId)
+        iGraveId = 0
+      Case "occupant"
+        sErr = Data.DeleteOccupant(iId)
+        iOccId = 0
+    End Select
+    If sErr <> "" Then
+      Message.Error(sErr)
+      Return
+    Endif
+    RefreshAll()
+    Status("Deleted. " & DbLabel())
+  Catch
+    FriendlyError("Deleting the " & sKind)
+End
+
+' ------------------------------------------------------------------ search
+Private Function SearchCriteria() As Collection
+  Dim c As New Collection
+  c["name"] = txtSearchName.Text
+  c["lot_no"] = txtSearchLot.Text
+  c["status"] = cmbSearchStatus.Text
+  c["date_from"] = txtSearchFrom.Text
+  c["date_to"] = txtSearchTo.Text
+  c["veteran_only"] = chkSearchVeteran.Value
+  Return c
+End
+
+Private Sub RefreshSearch()
+    aSearch = Logic.FilterSearch(Data.FlatRows(), SearchCriteria())
+    bLoading = True
+    lstSearch.Clear()
+    Dim i As Integer
+    For i = 0 To aSearch.Count - 1
+      Dim c As Collection = aSearch[i]
+      Dim sLine As String
+      If Logic.IVal(c, "occupant_id") > 0 Then
+        sLine = Logic.SortName(c)
+        Dim sLife As String = Logic.LifeDatesText(c)
+        If sLife <> "" Then sLine &= "  " & sLife
+        If Logic.BVal(c, "veteran") Then sLine &= "  [veteran]"
+      Else
+        sLine = "(no occupant) [" & Logic.NormalizeStatus(Logic.SVal(c, "status")) & "]"
+      Endif
+      sLine &= "  -  " & Logic.PlaceText(c)
+      lstSearch.Add(sLine)
+    Next
+    bLoading = False
+    If aSearch.Count > 0 Then
+      lstSearch.Index = 0
+      ShowSearchDetail(aSearch[0])
+    Else
+      txtSearchDetail.Text = "No records match. Widen the name, " & "dates or status and press Search, or press Show all."
+    Endif
+  Catch
+    bLoading = False
+    FriendlyError("Searching")
+End
+
+Private Sub ShowSearchDetail(c As Collection)
+  Dim a As New String[]
+  If Logic.IVal(c, "occupant_id") > 0 Then
+    a.Add(Logic.FullName(c))
+    Dim sLife As String = Logic.LifeDatesText(c)
+    If sLife <> "" Then
+      Dim sAge As String = Logic.AgeText( Logic.SVal(c, "birth_date"), Logic.SVal(c, "death_date"))
+      a.Add(sLife & IIf(sAge <> "", "  (age " & sAge & ")", ""))
+    Endif
+    If Trim(Logic.SVal(c, "burial_date")) <> "" Then
+      a.Add("Buried: " & Trim(Logic.SVal(c, "burial_date")))
+    Endif
+    If Logic.BVal(c, "veteran") Then
+      a.Add("Veteran" & IIf(Trim(Logic.SVal(c, "branch")) <> "", " - " & Trim(Logic.SVal(c, "branch")), ""))
+    Endif
+  Else
+    a.Add("(No occupant recorded for this grave space.)")
+  Endif
+  a.Add(Logic.PlaceText(c))
+  a.Add("Status: " & Logic.NormalizeStatus(Logic.SVal(c, "status")) & IIf(Logic.IVal(c, "row_no") > 0, "   Map row " &
+    Str(Logic.IVal(c, "row_no")) & ", col " & Str(Logic.IVal(c, "col_no")), ""))
+  If Trim(Logic.SVal(c, "marker_type")) <> "" Or Trim(Logic.SVal(c, "marker_condition")) <> "" Then
+    a.Add("Marker: " & Trim(Logic.SVal(c, "marker_type")) & IIf(Trim(Logic.SVal(c, "marker_condition")) <> "", " (" &
+      Trim(Logic.SVal(c, "marker_condition")) & ")", ""))
+  Endif
+  If Trim(Logic.SVal(c, "owner_name")) <> "" Then
+    a.Add("Lot owner: " & Trim(Logic.SVal(c, "owner_name")) & IIf(Trim(Logic.SVal(c, "deed_no")) <> "", ", deed " &
+      Trim(Logic.SVal(c, "deed_no")), ""))
+  Endif
+  If Trim(Logic.SVal(c, "notes")) <> "" Then
+    a.Add("Notes: " & Trim(Logic.SVal(c, "notes")))
+  Endif
+  If Trim(Logic.SVal(c, "grave_notes")) <> "" Then
+    a.Add("Grave notes: " & Trim(Logic.SVal(c, "grave_notes")))
+  Endif
+  txtSearchDetail.Text = a.Join(Chr(10))
+  Try txtSearchDetail.Pos = 0
+End
+
+Public Sub lstSearch_Click()
+  If bLoading Then Return
+  Dim i As Integer = lstSearch.Index
+  If i >= 0 And i < aSearch.Count Then ShowSearchDetail(aSearch[i])
+End
+
+Public Sub btnSearch_Click()
+  If Not Logic.IsValidPartialDate(txtSearchFrom.Text) Or Not Logic.IsValidPartialDate(txtSearchTo.Text) Then
+    Message.Warning("Those search dates are not understood. " & "Use yyyy, yyyy-mm or yyyy-mm-dd (for example 1900 to " &
+      "1950), or leave them blank.")
+    Return
+  Endif
+  RefreshSearch()
+  Status(Str(aSearch.Count) & " record(s) match the search.")
+End
+
+Public Sub txtSearchName_Activate()
+  btnSearch_Click()
+End
+
+Public Sub btnSearchClear_Click()
+  txtSearchName.Text = ""
+  txtSearchLot.Text = ""
+  txtSearchFrom.Text = ""
+  txtSearchTo.Text = ""
+  chkSearchVeteran.Value = False
+  cmbSearchStatus.Index = 0
+  RefreshSearch()
+  Status(Str(aSearch.Count) & " record(s) shown.")
+End
+
+' --------------------------------------------------------------------- map
+Private Sub RefreshMap()
+  Dim iSectionId As Integer = ComboId(cmbMapSection)
+  If iSectionId > 0 Then
+    aMapGraves = Data.GravesOfSection(iSectionId)
+  Else
+    aMapGraves = New Variant[]
+  Endif
+  drwMap.Refresh()
+End
+
+Public Sub cmbMapSection_Click()
+  If bLoading Then Return
+  iMapSelGraveId = 0
+  lblMapSelected.Text = "Click a grave space on the map to select it."
+  RefreshMap()
+  WriteCfg()
+End
+
+Public Sub btnMapRefresh_Click()
+  RefreshMap()
+End
+
+Public Sub drwMap_Draw()
+  Dim fW As Float = Paint.W, fH As Float = Paint.H
+  Paint.Brush = Paint.Color(&HFFFFFF&)
+  Paint.Rectangle(0, 0, fW, fH)
+  Paint.Fill()
+  Paint.Font = Font["Sans Serif,9"]
+  If aMapGraves = Null Or aMapGraves.Count = 0 Then
+    Paint.Brush = Paint.Color(&H666666&)
+    Paint.DrawText("No grave spaces in this section yet. Add lots " & "and grave spaces (with map row/column) and they will be " &
+      "drawn here.", 12, 12, fW - 24, 30)
+    Return
+  Endif
+  Dim iMaxRow As Integer, iMaxCol As Integer
+  Logic.GridBounds(aMapGraves, ByRef iMaxRow, ByRef iMaxCol)
+  iMapMaxRow = iMaxRow
+  iMapMaxCol = iMaxCol
+  fMapX0 = 44
+  fMapY0 = 30
+  fMapCellW = Max(34, Min(200, (fW - fMapX0 - 12) / iMaxCol))
+  fMapCellH = Max(30, Min(130, (fH - fMapY0 - 26) / iMaxRow))
+  ' Column headings.
+  Paint.Brush = Paint.Color(&H666666&)
+  Dim iC As Integer, iR As Integer
+  For iC = 1 To iMaxCol
+    Paint.DrawText("Col " & Str(iC), fMapX0 + (iC - 1) * fMapCellW, 8, fMapCellW, 14, Align.Center)
+  Next
+  For iR = 1 To iMaxRow
+    Paint.DrawText("Row " & Str(iR), 2, fMapY0 + (iR - 1) * fMapCellH + fMapCellH / 2 - 7, 40, 14, Align.Right)
+    For iC = 1 To iMaxCol
+      Dim fX As Float = fMapX0 + (iC - 1) * fMapCellW
+      Dim fY As Float = fMapY0 + (iR - 1) * fMapCellH
+      Dim c As Collection = Logic.GraveAtCell(aMapGraves, iR, iC)
+      If c = Null Then
+        Paint.Brush = Paint.Color(&HF4F4F4&)
+        Paint.Rectangle(fX + 1, fY + 1, fMapCellW - 2, fMapCellH - 2)
+        Paint.Fill()
+        Paint.Brush = Paint.Color(&HCCCCCC&)
+        Paint.LineWidth = 1
+        Paint.Rectangle(fX + 1, fY + 1, fMapCellW - 2, fMapCellH - 2)
+        Paint.Stroke()
+      Else
+        Paint.Brush = Paint.Color( Logic.StatusColor(Logic.SVal(c, "status")))
+        Paint.Rectangle(fX + 1, fY + 1, fMapCellW - 2, fMapCellH - 2)
+        Paint.Fill()
+        If Logic.IVal(c, "id") = iMapSelGraveId Then
+          Paint.Brush = Paint.Color(&HCC0000&)
+          Paint.LineWidth = 3
+        Else
+          Paint.Brush = Paint.Color(&H555555&)
+          Paint.LineWidth = 1
+        Endif
+        Paint.Rectangle(fX + 1, fY + 1, fMapCellW - 2, fMapCellH - 2)
+        Paint.Stroke()
+        Paint.Brush = Paint.Color(&H000000&)
+        Paint.Font = Font["Sans Serif,9,Bold"]
+        Paint.DrawText("Lot " & Logic.SVal(c, "lot_no") & " G" & Logic.SVal(c, "grave_no"), fX + 4, fY + 3, fMapCellW - 8, 14, Align.Center)
+        Paint.Font = Font["Sans Serif,8"]
+        Dim sWho As String = Trim(Logic.SVal(c, "occupant_names"))
+        If sWho = "" Then
+          sWho = Logic.NormalizeStatus(Logic.SVal(c, "status"))
+        Endif
+        Paint.DrawText(sWho, fX + 4, fY + 19, fMapCellW - 8, 14, Align.Center)
+        If Logic.MarkerNeedsAttention( Logic.SVal(c, "marker_condition")) Then
+          Paint.Brush = Paint.Color(&HCC0000&)
+          Paint.DrawText("marker: " & Trim(Logic.SVal(c, "marker_condition")), fX + 4, fY + 33, fMapCellW - 8, 12, Align.Center)
+        Endif
+      Endif
+    Next
+  Next
+  Dim iUnplaced As Integer = Logic.UnplacedCount(aMapGraves)
+  If iUnplaced > 0 Then
+    Paint.Brush = Paint.Color(&H666666&)
+    Paint.Font = Font["Sans Serif,9"]
+    Paint.DrawText(Str(iUnplaced) & " grave space(s) in this " & "section have no map row/column yet and are not drawn. " &
+      "Set row and column on the Graves tab to place them.", fMapX0, fMapY0 + iMaxRow * fMapCellH + 6, fW - fMapX0 - 12, 16)
+  Endif
+End
+
+Public Sub drwMap_MouseDown()
+  Dim iCol As Integer = CInt((Mouse.X - fMapX0) / fMapCellW) + 1
+  Dim iRow As Integer = CInt((Mouse.Y - fMapY0) / fMapCellH) + 1
+  If Mouse.X < fMapX0 Or Mouse.Y < fMapY0 Then Return
+  If iRow < 1 Or iRow > iMapMaxRow Or iCol < 1 Or iCol > iMapMaxCol Then Return
+  Dim c As Collection = Logic.GraveAtCell(aMapGraves, iRow, iCol)
+  If c = Null Then
+    iMapSelGraveId = 0
+    lblMapSelected.Text = "Row " & Str(iRow) & ", column " & Str(iCol) & ": no grave space placed there."
+  Else
+    iMapSelGraveId = Logic.IVal(c, "id")
+    Dim sWho As String = Trim(Logic.SVal(c, "occupant_names"))
+    lblMapSelected.Text = "Selected: Lot " & Logic.SVal(c, "lot_no") & ", Grave " & Logic.SVal(c, "grave_no") &
+      " [" & Logic.NormalizeStatus(Logic.SVal(c, "status")) & "]" & IIf(sWho <> "", " - " & sWho, "") & "  (row " &
+      Str(iRow) & ", column " & Str(iCol) & ")"
+  Endif
+  drwMap.Refresh()
+End
+
+Public Sub btnMapOpen_Click()
+  If iMapSelGraveId = 0 Then
+    Message.Warning("Click a grave space on the map first, " & "then press Open selected grave.")
+    Return
+  Endif
+  iGraveId = iMapSelGraveId
+  RefreshAll()
+  tabs.Index = 2
+  Status("Showing the grave space you picked on the map.")
+End
+
+' ----------------------------------------------------------------- reports
+Private Function CurrentReportKind() As String
+  Return Logic.ReportKindKey(cmbReportKind.Text)
+End
+
+Private Function ReportText(sKind As String) As String
+  Return Logic.ReportLines(sKind, Data.FlatRows(), Data.OwnerRows(), DbLabel()).Join(Chr(10)) & Chr(10)
+End
+
+Private Sub RefreshReport()
+    txtReport.Text = ReportText(CurrentReportKind())
+    Try txtReport.Pos = 0
+  Catch
+    FriendlyError("Building the report")
+End
+
+Public Sub cmbReportKind_Click()
+  If bLoading Then Return
+  RefreshReport()
+End
+
+Public Sub btnReportRefresh_Click()
+  RefreshReport()
+  Status("Report refreshed from " & DbLabel())
+End
+
+Public Sub btnReportPrint_Click()
+  PrintReport()
+End
+
+Public Sub btnReportExport_Click()
+    Dialog.Title = "Export report as text"
+    Dialog.Filter = ["*.txt", "Text files (*.txt)", "*.*", "All files"]
+    If Dialog.SaveFile() Then Return
+    File.Save(Dialog.Path, txtReport.Text)
+    Status("Report exported: " & Dialog.Path)
+  Catch
+    FriendlyError("Exporting the report")
+End
+
+Public Sub btnReportLabels_Click()
+  PrintLabels()
+End
+
+Private Sub PrintReport()
+    PrintLines(Logic.ReportLines(CurrentReportKind(), Data.FlatRows(), Data.OwnerRows(), DbLabel()))
+  Catch
+    FriendlyError("Printing the report")
+End
+
+Private Sub PrintLabels()
+    If Data.GraveCount() = 0 Then
+      Message.Warning("There are no grave spaces to label yet. " & "Add some on the Graves tab, or open the demo database " &
+        "to try labels.")
+      Return
+    Endif
+    PrintLines(Logic.GraveLabelLines(Data.FlatRows()))
+  Catch
+    FriendlyError("Printing grave labels")
+End
+
+' --------------------------------------------------------------- file menu
+Private Sub OpenDatabaseFile(sPath As String, sNote As String)
+    Dim sErr As String = Data.OpenDb(sPath)
+    If sErr <> "" Then
+      Message.Error(sErr)
+      Return
+    Endif
+    iCemId = 0
+    iSecId = 0
+    iLotId = 0
+    iDeedId = 0
+    iGraveId = 0
+    iOccId = 0
+    iMapSelGraveId = 0
+    WriteCfg()
+    RefreshAll()
+    If sNote <> "" Then Status(sNote & "  |  " & DbLabel())
+  Catch
+    FriendlyError("Opening that database")
+End
+
+Public Sub mnuOpenDb_Click()
+    Dialog.Title = "Open a PlotKeeper database"
+    Dialog.Filter = ["*.db", "PlotKeeper databases (*.db)", "*.*", "All files"]
+    If Dialog.OpenFile() Then Return
+    OpenDatabaseFile(Dialog.Path, "")
+  Catch
+    FriendlyError("Opening that database")
+End
+
+Public Sub mnuOpenDemo_Click()
+    Dim sDemo As String = Application.Path &/ "plotkeeper-demo.db"
+    If Not Exist(sDemo) Then
+      Message.Warning("The demo database was not found beside " & "the program:" & Chr(10) & sDemo & Chr(10) &
+        Chr(10) & "Extract the whole zip to a real folder first, then " & "try again.")
+      Return
+    Endif
+    OpenDatabaseFile(sDemo, "Demo database (fictional records). File > Open real " &
+      "database to go back to your records.")
+  Catch
+    FriendlyError("Opening the demo database")
+End
+
+Public Sub mnuOpenReal_Click()
+    Dim sReal As String = Application.Path &/ "plotkeeper.db"
+    OpenDatabaseFile(sReal, "Real records.")
+  Catch
+    FriendlyError("Opening the real database")
+End
+
+Public Sub mnuBackup_Click()
+    Dim sErr As String
+    Dim sDest As String = Data.DatedBackup("", ByRef sErr)
+    If sDest = "" Then
+      Message.Error(sErr)
+    Else
+      Status("Dated backup written: " & sDest & "  |  Keep a copy somewhere other than this computer.")
+      Message.Info("Backup written:" & Chr(10) & sDest & Chr(10) & Chr(10) & "Copy it to a USB flash drive or another " &
+        "computer, and check now and then that a backup opens.")
+    Endif
+  Catch
+    FriendlyError("Backing up the database")
+End
+
+' Import a CSV file; returns a plain-English summary (also used by
+' the --import-csv command line). Never silent about zero rows.
+Private Function ImportCsvFile(sPath As String) As String
+  If Not Exist(sPath) Then
+    Return "Import failed: file not found: " & sPath
+  Endif
+  Dim aWarnings As New String[]
+  Dim sErr As String
+  Dim aRows As Variant[] = Logic.ParseCsv(File.Load(sPath), ByRef sErr, aWarnings)
+  If sErr <> "" Then Return sErr
+  Dim cSum As Collection = Data.ImportRows(aRows, aWarnings)
+  Dim sOut As String = "Imported " & Str(aRows.Count) & " row(s) from " & sPath & ": " & Str(Logic.IVal(cSum, "occupants_added")) &
+    " occupant(s) added, " & Str(Logic.IVal(cSum, "graves_created")) & " new grave space(s), " & Str(Logic.IVal(cSum, "deeds_added")) &
+    " deed record(s), " & Str(Logic.IVal(cSum, "skipped")) & " row(s) skipped."
+  If aWarnings.Count > 0 Then
+    sOut &= Chr(10) & Chr(10) & "Warnings:" & Chr(10) & aWarnings.Join(Chr(10))
+  Endif
+  Return sOut
+Catch
+  Return "Import failed: " & Error.Text & Chr(10) & "Nothing was changed; check the file and try again."
+End
+
+Public Sub mnuImportCsv_Click()
+    Dialog.Title = "Import cemetery records from CSV"
+    Dialog.Filter = ["*.csv", "CSV files (*.csv)", "*.*", "All files"]
+    If Dialog.OpenFile() Then Return
+    Dim sSummary As String = ImportCsvFile(Dialog.Path)
+    RefreshAll()
+    Message.Info(sSummary)
+    Status("CSV import finished. " & DbLabel())
+  Catch
+    FriendlyError("Importing the CSV file")
+End
+
+Public Sub mnuExportCsv_Click()
+    If Data.GraveCount() = 0 Then
+      Message.Warning("There are no grave spaces to export yet. " & "Add records first, or open the demo database to try " &
+        "exporting.")
+      Return
+    Endif
+    Dialog.Title = "Export cemetery records as CSV"
+    Dialog.Filter = ["*.csv", "CSV files (*.csv)", "*.*", "All files"]
+    If Dialog.SaveFile() Then Return
+    File.Save(Dialog.Path, Logic.ExportCsv(Data.FlatRows()))
+    Status("CSV export written: " & Dialog.Path & "  |  It contains your records - share it only on purpose.")
+  Catch
+    FriendlyError("Exporting the CSV file")
+End
+
+Public Sub mnuPrintReport_Click()
+  tabs.Index = 6
+  PrintReport()
+End
+
+Public Sub mnuPrintLabels_Click()
+  PrintLabels()
+End
+
+Public Sub mnuExit_Click()
+  WriteCfg()
+  Quit
+End
+
+Public Sub mnuAbout_Click()
+  tabs.Index = 7
+End
+
+' ---------------------------------------------------------------- printing
+Private Sub PrintLines(aLines As String[])
+  aPrintLines = aLines
+  prn.Orientation = Printer.Portrait
+  prn.Paper = Printer.Letter
+  Try prn.OutputFile = ""
+  prn.Print()
+End
+
+Private Sub PrintLinesPdf(aLines As String[], sPath As String)
+  aPrintLines = aLines
+  prn.Orientation = Printer.Portrait
+  prn.Paper = Printer.Letter
+  Try prn.OutputFile = sPath
+  prn.Print()
+  Try prn.OutputFile = ""
+End
+
+Public Sub prn_Begin()
+  prn.Count = Max(1, CInt(Ceil(aPrintLines.Count / 52)))
+End
+
+Public Sub prn_Draw()
+  Paint.Brush = Paint.Color(&HFFFFFF&)
+  Paint.Rectangle(0, 0, Paint.W, Paint.H)
+  Paint.Fill()
+  Paint.Font = Font["Monospace,10"]
+  Paint.Brush = Paint.Color(&H000000&)
+  Dim fLineH As Float = Paint.Font.Height * 1.25
+  Dim iStart As Integer = (prn.Page - 1) * 52
+  Dim i As Integer
+  For i = 0 To 51
+    If iStart + i >= aPrintLines.Count Then Break
+    Paint.DrawText(aPrintLines[iStart + i], 48, 48 + i * fLineH, Paint.W - 96, fLineH, Align.Left)
+  Next
+End
+
+' ------------------------------------------------------------------- about
+Private Function AboutText() As String
+  Return "PlotKeeper 1.0 - Small Cemetery Records" & Chr(10) & "by Brett Bensley and Mark Bensley" &
+    Chr(10) & Chr(10) & "Keep the records of a small cemetery in one place: " &
+    "cemeteries and sections, lots and who owns them (with deed " & "numbers and dates), grave spaces with their status and " &
+    "marker condition, and the people buried in them - including " & "veterans. Search by name, date range, lot or status; see a " &
+    "section as a coloured map (blue occupied, yellow reserved, " & "green available) and click a space to open it; print " &
+    "occupant, available-space, veteran, marker-attention and " & "owner reports, plus grave labels. Dates may be partial " &
+    "(yyyy or yyyy-mm) for old stones. CSV import and export " & "move records to and from a spreadsheet, and File > Back up " &
+    "database now writes a dated backup copy." & Chr(10) & Chr(10) & "Privacy: PlotKeeper has no network code, no accounts and " &
+    "no tracking. Your records stay in the database file on this " & "computer unless you copy, export, print or share them " &
+    "yourself. Anyone who can open the database file can read " & "it, so keep it and your backups safe, and back up " &
+    "regularly." & Chr(10) & Chr(10) & "PlotKeeper is a record-keeping helper, not legal advice " &
+    "and not a substitute for the cemetery's official plat, " & "deed book or burial register. Verify records, ownership " &
+    "and grave locations against the original documents and the " & "grounds themselves before selling a lot, digging, or " &
+    "telling a family where someone lies." & Chr(10) & Chr(10) & "Terms in plain English: the program is provided as-is, " &
+    "with no warranty of any kind. You use it at your own risk, " & "you are responsible for checking what it records and " &
+    "reports and for your own backups, and to the fullest " & "extent permitted by law the authors' liability is limited " &
+    "to the amount you paid for the program, which may be " & "nothing. The full terms are in TERMS.txt and in the " &
+    "manual appendix; by using the program you accept them." & Chr(10) & Chr(10) & "If you would like to support the effort, contributions are " &
+    "welcome via Venmo @Brett-Bensley-2, or PayPal " & "https://www.paypal.me/BrettBensley or bdbensley@gmail.com."
+End

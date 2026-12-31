@@ -1,0 +1,908 @@
+' Gambas module file
+' PlotKeeper - Copyright (c) 2026 Brett Bensley and Mark Bensley.
+' See TERMS.txt: provided "as is", no warranty; verify cemetery
+' records and deeds yourself; not legal advice.
+' Data.module - PlotKeeper data layer. GUI-free, so the headless
+' tests in tests/ can exercise it directly.
+'
+' One SQLite file, shared schema EXACT with the Windows (VB.NET)
+' version: the same plotkeeper.db opens in both programs. Offline
+' only - this module opens a local file and nothing else.
+'   cemeteries(id, name, town, state, notes)
+'   sections(id, cemetery_id, name, notes)
+'   lots(id, section_id, lot_no, owner_name, deed_no, deed_date,
+'        price_paid, notes)
+'   graves(id, lot_id, grave_no, row_no, col_no, status,
+'          marker_type, marker_condition, photo_path, notes)
+'   occupants(id, grave_id, first_name, middle_name, last_name,
+'             maiden_name, birth_date, death_date, burial_date,
+'             veteran, branch, notes)
+'   deeds(id, lot_id, owner_name, deed_no, deed_date, price_paid,
+'         notes)
+'   meta(key, value)   app='PlotKeeper', schema='1'
+' Dates are ISO text yyyy / yyyy-mm / yyyy-mm-dd. Status is
+' Occupied / Reserved / Available / Unknown. Deletes cascade by
+' hand (cemetery -> sections -> lots -> graves -> occupants, and
+' lots -> deeds) so the schema stays exactly as shared.
+'
+' Records are returned as Variant[] of Collection (see Logic.module).
+
+Private hConn As Connection
+Public DbPath As String = ""
+
+' ------------------------------------------------------------------ open
+' Open (creating if needed) the SQLite file at sPath and create the
+' schema if missing. Returns "" on success or a friendly error.
+Public Function OpenDb(sPath As String) As String
+  Dim sDir As String, sName As String, iPos As Integer
+  Try CloseDb()
+  ' gb.db's sqlite3 driver mishandles relative Host paths; absolutize.
+  If Left(sPath, 1) <> "/" Then
+    If Exist(Application.Path &/ sPath) Then
+      sPath = Application.Path &/ sPath
+    Else
+      sPath = Env["PWD"] &/ sPath
+    Endif
+  Endif
+  iPos = RInStr(sPath, "/")
+  If iPos > 0 Then
+    sDir = Left(sPath, iPos - 1)
+    sName = Mid(sPath, iPos + 1)
+  Else
+    sDir = "."
+    sName = sPath
+  Endif
+  If Not Exist(sDir) Then
+    Try Mkdir sDir
+    If Error Then Return "Cannot create folder " & sDir & ": " & Error.Text
+  Endif
+  hConn = New Connection
+  hConn.Type = "sqlite3"
+  hConn.Host = sDir
+  ' gb.db's sqlite3 driver will not open a file that does not exist
+  ' yet; Databases.Add creates it, but Add rejects some names, so a
+  ' new file is created under a safe temporary name and renamed.
+  If Not Exist(sPath) Then
+    Try hConn.Open()
+    If Error Then Return "Cannot open database folder " & sDir & ": " & Error.Text
+    Dim sTmp As String = "plotkeeper_new_tmp.db"
+    If hConn.Databases.Exist(sTmp) Then hConn.Databases.Remove(sTmp)
+    hConn.Databases.Add(sTmp)
+    hConn.Close()
+    Move sDir &/ sTmp To sPath
+  Endif
+  hConn.Name = sName
+  Try hConn.Open()
+  If Error Then Return "Cannot open database " & sPath & ": " & Error.Text
+  DbPath = sPath
+  CreateSchema()
+  Return ""
+Catch
+  Return "Cannot open database " & sPath & ": " & Error.Text
+End
+
+Public Sub CloseDb()
+  If hConn Then
+    Try hConn.Close()
+    hConn = Null
+  Endif
+  DbPath = ""
+End
+
+Public Function IsOpen() As Boolean
+  Return hConn <> Null
+End
+
+' ---------------------------------------------------------------- schema
+Public Sub CreateSchema()
+  Exec("CREATE TABLE IF NOT EXISTS cemeteries (id INTEGER PRIMARY KEY, " &
+    "name TEXT, town TEXT, state TEXT, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS sections (id INTEGER PRIMARY KEY, " &
+    "cemetery_id INTEGER, name TEXT, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS lots (id INTEGER PRIMARY KEY, " & "section_id INTEGER, lot_no TEXT, owner_name TEXT, deed_no TEXT, " &
+    "deed_date TEXT, price_paid REAL, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS graves (id INTEGER PRIMARY KEY, " & "lot_id INTEGER, grave_no TEXT, row_no INTEGER, col_no INTEGER, " &
+    "status TEXT, marker_type TEXT, marker_condition TEXT, " & "photo_path TEXT, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS occupants (id INTEGER PRIMARY KEY, " &
+    "grave_id INTEGER, first_name TEXT, middle_name TEXT, " & "last_name TEXT, maiden_name TEXT, birth_date TEXT, " &
+    "death_date TEXT, burial_date TEXT, veteran INTEGER, " & "branch TEXT, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS deeds (id INTEGER PRIMARY KEY, " & "lot_id INTEGER, owner_name TEXT, deed_no TEXT, deed_date TEXT, " &
+    "price_paid REAL, notes TEXT)")
+  Exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+  Exec("INSERT OR IGNORE INTO meta (key, value) VALUES ('app', 'PlotKeeper')")
+  Exec("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '1')")
+End
+
+Public Function GetMeta(sKey As String, Optional sDefault As String = "") As String
+  Dim v As Variant = Scalar("SELECT value FROM meta WHERE key=" & Q(sKey))
+  If IsNull(v) Then Return sDefault
+  Return CStr(v)
+End
+
+Public Sub SetMeta(sKey As String, sValue As String)
+  Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (" & Q(sKey) & ", " & Q(sValue) & ")")
+End
+
+' ------------------------------------------------------------- SQL utils
+Public Function Q(s As String) As String
+  Return "'" & Replace(s, "'", "''") & "'"
+End
+
+Public Sub Exec(sSql As String)
+  hConn.Exec(sSql)
+End
+
+Public Function Scalar(sSql As String) As Variant
+  Dim r As Result = hConn.Exec(sSql)
+  If r.Count = 0 Then Return Null
+  r.MoveFirst()
+  Return r[r.Fields[0].Name]
+End
+
+Public Function Rows(sSql As String) As Variant[]
+  Dim r As Result = hConn.Exec(sSql)
+  Dim aOut As New Variant[]
+  Dim i As Integer
+  If r.Count = 0 Then Return aOut
+  r.MoveFirst()
+  While r.Available
+    Dim c As New Collection
+    For i = 0 To r.Fields.Count - 1
+      Dim sField As String = r.Fields[i].Name
+      Dim iDot As Integer = RInStr(sField, ".")
+      If iDot > 0 Then sField = Mid(sField, iDot + 1)
+      c[sField] = r[r.Fields[i].Name]
+    Next
+    aOut.Add(c)
+    r.MoveNext()
+  Wend
+  Return aOut
+End
+
+Private Function LastId() As Integer
+  Return CInt(Val(CStr(Scalar("SELECT last_insert_rowid()"))))
+End
+
+Private Function CountOf(sTable As String) As Integer
+  Return CInt(Val(CStr(Scalar("SELECT COUNT(*) FROM " & sTable))))
+End
+
+Public Function CemeteryCount() As Integer
+  Return CountOf("cemeteries")
+End
+
+Public Function SectionCount() As Integer
+  Return CountOf("sections")
+End
+
+Public Function LotCount() As Integer
+  Return CountOf("lots")
+End
+
+Public Function GraveCount() As Integer
+  Return CountOf("graves")
+End
+
+Public Function OccupantCount() As Integer
+  Return CountOf("occupants")
+End
+
+Public Function DeedCount() As Integer
+  Return CountOf("deeds")
+End
+
+Public Function IsEmpty() As Boolean
+  Return CemeteryCount() = 0 And OccupantCount() = 0
+End
+
+' ----------------------------------------------------------------- lists
+Public Function Cemeteries() As Variant[]
+  Return Rows("SELECT * FROM cemeteries ORDER BY name COLLATE NOCASE, id")
+End
+
+Public Function Sections() As Variant[]
+  Return Rows("SELECT s.id AS id, s.cemetery_id AS cemetery_id, " & "s.name AS name, s.notes AS notes, c.name AS cemetery_name " &
+    "FROM sections s LEFT JOIN cemeteries c ON c.id = s.cemetery_id " &
+    "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, s.id")
+End
+
+Public Function SectionsOf(iCemeteryId As Integer) As Variant[]
+  Return Rows("SELECT * FROM sections WHERE cemetery_id = " & Str(iCemeteryId) & " ORDER BY name COLLATE NOCASE, id")
+End
+
+Public Function Lots() As Variant[]
+  Return Rows("SELECT l.id AS id, l.section_id AS section_id, " & "l.lot_no AS lot_no, l.owner_name AS owner_name, " &
+    "l.deed_no AS deed_no, l.deed_date AS deed_date, " & "l.price_paid AS price_paid, l.notes AS notes, " &
+    "s.name AS section_name, c.name AS cemetery_name " & "FROM lots l LEFT JOIN sections s ON s.id = l.section_id " &
+    "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " & "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, " &
+    "l.lot_no COLLATE NOCASE, l.id")
+End
+
+Public Function LotsOf(iSectionId As Integer) As Variant[]
+  Return Rows("SELECT * FROM lots WHERE section_id = " & Str(iSectionId) & " ORDER BY lot_no COLLATE NOCASE, id")
+End
+
+Public Function Deeds() As Variant[]
+  Return Rows("SELECT d.id AS id, d.lot_id AS lot_id, " & "d.owner_name AS owner_name, d.deed_no AS deed_no, " &
+    "d.deed_date AS deed_date, d.price_paid AS price_paid, " & "d.notes AS notes, l.lot_no AS lot_no, s.name AS section_name, " &
+    "c.name AS cemetery_name FROM deeds d " & "LEFT JOIN lots l ON l.id = d.lot_id " &
+    "LEFT JOIN sections s ON s.id = l.section_id " & "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " &
+    "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, " & "l.lot_no COLLATE NOCASE, d.deed_date, d.id")
+End
+
+Public Function Graves() As Variant[]
+  Return Rows("SELECT g.id AS id, g.lot_id AS lot_id, " & "g.grave_no AS grave_no, g.row_no AS row_no, g.col_no AS col_no, " &
+    "g.status AS status, g.marker_type AS marker_type, " & "g.marker_condition AS marker_condition, " &
+    "g.photo_path AS photo_path, g.notes AS notes, " & "l.lot_no AS lot_no, l.owner_name AS owner_name, " &
+    "s.id AS section_id, s.name AS section_name, " & "c.name AS cemetery_name, " & "(SELECT group_concat(o.last_name, ', ') FROM occupants o " &
+    " WHERE o.grave_id = g.id) AS occupant_names " & "FROM graves g LEFT JOIN lots l ON l.id = g.lot_id " &
+    "LEFT JOIN sections s ON s.id = l.section_id " & "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " &
+    "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, " & "l.lot_no COLLATE NOCASE, g.row_no, g.col_no, " &
+    "g.grave_no COLLATE NOCASE, g.id")
+End
+
+Public Function GravesOfLot(iLotId As Integer) As Variant[]
+  Return Rows("SELECT * FROM graves WHERE lot_id = " & Str(iLotId) & " ORDER BY grave_no COLLATE NOCASE, id")
+End
+
+' Graves of one section, with occupant surnames, for the map.
+Public Function GravesOfSection(iSectionId As Integer) As Variant[]
+  Return Rows("SELECT g.id AS id, g.lot_id AS lot_id, " & "g.grave_no AS grave_no, g.row_no AS row_no, g.col_no AS col_no, " &
+    "g.status AS status, g.marker_type AS marker_type, " & "g.marker_condition AS marker_condition, " &
+    "g.photo_path AS photo_path, g.notes AS notes, " & "l.lot_no AS lot_no, l.owner_name AS owner_name, " &
+    "s.name AS section_name, c.name AS cemetery_name, " & "(SELECT group_concat(o.last_name, ', ') FROM occupants o " &
+    " WHERE o.grave_id = g.id) AS occupant_names " & "FROM graves g JOIN lots l ON l.id = g.lot_id " &
+    "JOIN sections s ON s.id = l.section_id " & "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " &
+    "WHERE s.id = " & Str(iSectionId) & " ORDER BY g.row_no, g.col_no, g.grave_no COLLATE NOCASE, g.id")
+End
+
+Public Function Occupants() As Variant[]
+  Return Rows("SELECT o.id AS id, o.grave_id AS grave_id, " & "o.first_name AS first_name, o.middle_name AS middle_name, " &
+    "o.last_name AS last_name, o.maiden_name AS maiden_name, " & "o.birth_date AS birth_date, o.death_date AS death_date, " &
+    "o.burial_date AS burial_date, o.veteran AS veteran, " & "o.branch AS branch, o.notes AS notes, " & "g.grave_no AS grave_no, g.status AS status, " &
+    "l.lot_no AS lot_no, s.name AS section_name, " & "c.name AS cemetery_name FROM occupants o " &
+    "LEFT JOIN graves g ON g.id = o.grave_id " & "LEFT JOIN lots l ON l.id = g.lot_id " & "LEFT JOIN sections s ON s.id = l.section_id " &
+    "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " & "ORDER BY o.last_name COLLATE NOCASE, o.first_name COLLATE NOCASE, " &
+    "o.death_date, o.id")
+End
+
+' One row per grave x occupant (graves with no occupant appear
+' once), joined all the way up. Search, reports and CSV use this.
+Public Function FlatRows() As Variant[]
+  Return Rows("SELECT c.name AS cemetery, c.town AS town, " & "c.state AS state, c.notes AS cemetery_notes, " &
+    "s.name AS section, s.notes AS section_notes, " & "l.lot_no AS lot_no, l.owner_name AS owner_name, " &
+    "l.deed_no AS deed_no, l.deed_date AS deed_date, " & "l.price_paid AS price_paid, l.notes AS lot_notes, " &
+    "g.id AS grave_id, g.grave_no AS grave_no, g.row_no AS row_no, " & "g.col_no AS col_no, g.status AS status, " &
+    "g.marker_type AS marker_type, " & "g.marker_condition AS marker_condition, " &
+    "g.photo_path AS photo_path, g.notes AS grave_notes, " & "o.id AS occupant_id, o.first_name AS first_name, " &
+    "o.middle_name AS middle_name, o.last_name AS last_name, " & "o.maiden_name AS maiden_name, o.birth_date AS birth_date, " &
+    "o.death_date AS death_date, o.burial_date AS burial_date, " & "o.veteran AS veteran, o.branch AS branch, o.notes AS notes " &
+    "FROM graves g " & "LEFT JOIN lots l ON l.id = g.lot_id " & "LEFT JOIN sections s ON s.id = l.section_id " &
+    "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " & "LEFT JOIN occupants o ON o.grave_id = g.id " &
+    "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, " & "l.lot_no COLLATE NOCASE, g.row_no, g.col_no, " &
+    "g.grave_no COLLATE NOCASE, o.last_name COLLATE NOCASE, o.id")
+End
+
+' Lots with their deed records, for the owners report. A lot with
+' no deed row still appears once (owner fields from the lot).
+Public Function OwnerRows() As Variant[]
+  Return Rows("SELECT c.name AS cemetery_name, s.name AS section_name, " &
+    "l.lot_no AS lot_no, " & "COALESCE(NULLIF(d.owner_name, ''), l.owner_name) AS owner_name, " &
+    "COALESCE(NULLIF(d.deed_no, ''), l.deed_no) AS deed_no, " & "COALESCE(NULLIF(d.deed_date, ''), l.deed_date) AS deed_date, " &
+    "COALESCE(d.price_paid, l.price_paid) AS price_paid " & "FROM lots l " & "LEFT JOIN sections s ON s.id = l.section_id " &
+    "LEFT JOIN cemeteries c ON c.id = s.cemetery_id " & "LEFT JOIN deeds d ON d.lot_id = l.id " & "ORDER BY c.name COLLATE NOCASE, s.name COLLATE NOCASE, " &
+    "l.lot_no COLLATE NOCASE, d.deed_date, d.id")
+End
+
+' ------------------------------------------------------------------ save
+' Each Save returns the record id, or 0 with sErr set (validation
+' first, friendly text; raw database errors are wrapped).
+Public Function SaveCemetery(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateCemetery(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim iId As Integer = Logic.IVal(c, "id")
+  If iId = 0 Then
+    Exec("INSERT INTO cemeteries (name, town, state, notes) VALUES (" &
+      Q(Trim(Logic.SVal(c, "name"))) & ", " & Q(Trim(Logic.SVal(c, "town"))) &
+      ", " & Q(Trim(Logic.SVal(c, "state"))) & ", " & Q(Logic.SVal(c, "notes")) & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE cemeteries SET name=" & Q(Trim(Logic.SVal(c, "name"))) &
+      ", town=" & Q(Trim(Logic.SVal(c, "town"))) & ", state=" & Q(Trim(Logic.SVal(c, "state"))) &
+      ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" & Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the cemetery: " & Error.Text
+  Return 0
+End
+
+Public Function SaveSection(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateSection(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim iId As Integer = Logic.IVal(c, "id")
+  If iId = 0 Then
+    Exec("INSERT INTO sections (cemetery_id, name, notes) VALUES (" & Str(Logic.IVal(c, "cemetery_id")) & ", " & Q(Trim(Logic.SVal(c, "name"))) &
+      ", " & Q(Logic.SVal(c, "notes")) & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE sections SET cemetery_id=" & Str(Logic.IVal(c, "cemetery_id")) & ", name=" &
+      Q(Trim(Logic.SVal(c, "name"))) & ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" & Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the section: " & Error.Text
+  Return 0
+End
+
+Public Function SaveLot(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateLot(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim iId As Integer = Logic.IVal(c, "id")
+  Dim sVals As String = Str(Logic.IVal(c, "section_id")) & ", " & Q(Trim(Logic.SVal(c, "lot_no"))) & ", " &
+    Q(Trim(Logic.SVal(c, "owner_name"))) & ", " & Q(Trim(Logic.SVal(c, "deed_no"))) & ", " & Q(Logic.NormalizeDate(Logic.SVal(c, "deed_date"))) &
+    ", " & Str(Logic.FVal(c, "price_paid")) & ", " & Q(Logic.SVal(c, "notes"))
+  If iId = 0 Then
+    Exec("INSERT INTO lots (section_id, lot_no, owner_name, deed_no, " &
+      "deed_date, price_paid, notes) VALUES (" & sVals & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE lots SET section_id=" & Str(Logic.IVal(c, "section_id")) &
+      ", lot_no=" & Q(Trim(Logic.SVal(c, "lot_no"))) & ", owner_name=" & Q(Trim(Logic.SVal(c, "owner_name"))) &
+      ", deed_no=" & Q(Trim(Logic.SVal(c, "deed_no"))) & ", deed_date=" & Q(Logic.NormalizeDate(Logic.SVal(c, "deed_date"))) &
+      ", price_paid=" & Str(Logic.FVal(c, "price_paid")) & ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" &
+      Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the lot: " & Error.Text
+  Return 0
+End
+
+Public Function SaveDeed(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateDeed(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim iId As Integer = Logic.IVal(c, "id")
+  If iId = 0 Then
+    Exec("INSERT INTO deeds (lot_id, owner_name, deed_no, deed_date, " &
+      "price_paid, notes) VALUES (" & Str(Logic.IVal(c, "lot_id")) & ", " & Q(Trim(Logic.SVal(c, "owner_name"))) &
+      ", " & Q(Trim(Logic.SVal(c, "deed_no"))) & ", " & Q(Logic.NormalizeDate(Logic.SVal(c, "deed_date"))) &
+      ", " & Str(Logic.FVal(c, "price_paid")) & ", " & Q(Logic.SVal(c, "notes")) & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE deeds SET lot_id=" & Str(Logic.IVal(c, "lot_id")) & ", owner_name=" & Q(Trim(Logic.SVal(c, "owner_name"))) &
+      ", deed_no=" & Q(Trim(Logic.SVal(c, "deed_no"))) & ", deed_date=" & Q(Logic.NormalizeDate(Logic.SVal(c, "deed_date"))) &
+      ", price_paid=" & Str(Logic.FVal(c, "price_paid")) & ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" &
+      Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the deed: " & Error.Text
+  Return 0
+End
+
+Public Function SaveGrave(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateGrave(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim sStatus As String = Trim(Logic.SVal(c, "status"))
+  If sStatus = "" Then sStatus = "Unknown"
+  Dim iId As Integer = Logic.IVal(c, "id")
+  If iId = 0 Then
+    Exec("INSERT INTO graves (lot_id, grave_no, row_no, col_no, " & "status, marker_type, marker_condition, photo_path, notes) " &
+      "VALUES (" & Str(Logic.IVal(c, "lot_id")) & ", " & Q(Trim(Logic.SVal(c, "grave_no"))) &
+      ", " & Str(Logic.IVal(c, "row_no")) & ", " & Str(Logic.IVal(c, "col_no")) & ", " & Q(sStatus) &
+      ", " & Q(Trim(Logic.SVal(c, "marker_type"))) & ", " & Q(Trim(Logic.SVal(c, "marker_condition"))) &
+      ", " & Q(Trim(Logic.SVal(c, "photo_path"))) & ", " & Q(Logic.SVal(c, "notes")) & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE graves SET lot_id=" & Str(Logic.IVal(c, "lot_id")) & ", grave_no=" & Q(Trim(Logic.SVal(c, "grave_no"))) &
+      ", row_no=" & Str(Logic.IVal(c, "row_no")) & ", col_no=" & Str(Logic.IVal(c, "col_no")) &
+      ", status=" & Q(sStatus) & ", marker_type=" & Q(Trim(Logic.SVal(c, "marker_type"))) & ", marker_condition=" &
+      Q(Trim(Logic.SVal(c, "marker_condition"))) & ", photo_path=" & Q(Trim(Logic.SVal(c, "photo_path"))) &
+      ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" & Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the grave space: " & Error.Text
+  Return 0
+End
+
+Public Function SaveOccupant(c As Collection, ByRef sErr As String) As Integer
+  sErr = ""
+  Dim aErr As String[] = Logic.ValidateOccupant(c)
+  If aErr.Count > 0 Then
+    sErr = aErr.Join(Chr(10))
+    Return 0
+  Endif
+  Dim iVet As Integer = IIf(Logic.BVal(c, "veteran"), 1, 0)
+  Dim iId As Integer = Logic.IVal(c, "id")
+  If iId = 0 Then
+    Exec("INSERT INTO occupants (grave_id, first_name, middle_name, " &
+      "last_name, maiden_name, birth_date, death_date, burial_date, " &
+      "veteran, branch, notes) VALUES (" & Str(Logic.IVal(c, "grave_id")) &
+      ", " & Q(Trim(Logic.SVal(c, "first_name"))) & ", " & Q(Trim(Logic.SVal(c, "middle_name"))) &
+      ", " & Q(Trim(Logic.SVal(c, "last_name"))) & ", " & Q(Trim(Logic.SVal(c, "maiden_name"))) &
+      ", " & Q(Logic.NormalizeDate(Logic.SVal(c, "birth_date"))) & ", " & Q(Logic.NormalizeDate(Logic.SVal(c, "death_date"))) &
+      ", " & Q(Logic.NormalizeDate(Logic.SVal(c, "burial_date"))) & ", " & Str(iVet) & ", " & Q(Trim(Logic.SVal(c, "branch"))) &
+      ", " & Q(Logic.SVal(c, "notes")) & ")")
+    iId = LastId()
+  Else
+    Exec("UPDATE occupants SET grave_id=" & Str(Logic.IVal(c, "grave_id")) & ", first_name=" &
+      Q(Trim(Logic.SVal(c, "first_name"))) & ", middle_name=" & Q(Trim(Logic.SVal(c, "middle_name"))) & ", last_name=" &
+      Q(Trim(Logic.SVal(c, "last_name"))) & ", maiden_name=" & Q(Trim(Logic.SVal(c, "maiden_name"))) & ", birth_date=" &
+      Q(Logic.NormalizeDate(Logic.SVal(c, "birth_date"))) & ", death_date=" & Q(Logic.NormalizeDate(Logic.SVal(c, "death_date"))) &
+      ", burial_date=" & Q(Logic.NormalizeDate(Logic.SVal(c, "burial_date"))) &
+      ", veteran=" & Str(iVet) & ", branch=" & Q(Trim(Logic.SVal(c, "branch"))) &
+      ", notes=" & Q(Logic.SVal(c, "notes")) & " WHERE id=" & Str(iId))
+  Endif
+  Return iId
+Catch
+  sErr = "Could not save the occupant: " & Error.Text
+  Return 0
+End
+
+' ---------------------------------------------------------------- delete
+' Deletes cascade to children. Each returns "" or a friendly error.
+' Child counts let the window warn before confirming.
+Public Function ChildCounts(sKind As String, iId As Integer) As String
+  Dim a As New String[]
+  Select Case sKind
+    Case "cemetery"
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM sections WHERE cemetery_id=" &
+        Str(iId)))))) & " section(s)")
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM lots l JOIN sections s " &
+        "ON s.id=l.section_id WHERE s.cemetery_id=" & Str(iId)))))) & " lot(s)")
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM occupants o JOIN graves g " &
+        "ON g.id=o.grave_id JOIN lots l ON l.id=g.lot_id " & "JOIN sections s ON s.id=l.section_id " & "WHERE s.cemetery_id=" &
+        Str(iId)))))) & " occupant(s)")
+    Case "section"
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM lots WHERE section_id=" & Str(iId)))))) & " lot(s)")
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM occupants o JOIN graves g " &
+        "ON g.id=o.grave_id JOIN lots l ON l.id=g.lot_id " & "WHERE l.section_id=" & Str(iId)))))) & " occupant(s)")
+    Case "lot"
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM graves WHERE lot_id=" & Str(iId)))))) & " grave space(s)")
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM occupants o JOIN graves g " &
+        "ON g.id=o.grave_id WHERE g.lot_id=" & Str(iId)))))) & " occupant(s)")
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM deeds WHERE lot_id=" & Str(iId)))))) & " deed(s)")
+    Case "grave"
+      a.Add(Str(CInt(Val(CStr(Scalar( "SELECT COUNT(*) FROM occupants WHERE grave_id=" &
+        Str(iId)))))) & " occupant(s)")
+  End Select
+  Return a.Join(", ")
+End
+
+Public Function DeleteCemetery(iId As Integer) As String
+  Exec("BEGIN")
+  Exec("DELETE FROM occupants WHERE grave_id IN (SELECT g.id " & "FROM graves g JOIN lots l ON l.id=g.lot_id JOIN sections s " &
+    "ON s.id=l.section_id WHERE s.cemetery_id=" & Str(iId) & ")")
+  Exec("DELETE FROM deeds WHERE lot_id IN (SELECT l.id FROM lots l " & "JOIN sections s ON s.id=l.section_id WHERE s.cemetery_id=" &
+    Str(iId) & ")")
+  Exec("DELETE FROM graves WHERE lot_id IN (SELECT l.id FROM lots l " &
+    "JOIN sections s ON s.id=l.section_id WHERE s.cemetery_id=" & Str(iId) & ")")
+  Exec("DELETE FROM lots WHERE section_id IN (SELECT id FROM " & "sections WHERE cemetery_id=" & Str(iId) & ")")
+  Exec("DELETE FROM sections WHERE cemetery_id=" & Str(iId))
+  Exec("DELETE FROM cemeteries WHERE id=" & Str(iId))
+  Exec("COMMIT")
+  Return ""
+Catch
+  Try Exec("ROLLBACK")
+  Return "Could not delete the cemetery: " & Error.Text
+End
+
+Public Function DeleteSection(iId As Integer) As String
+  Exec("BEGIN")
+  Exec("DELETE FROM occupants WHERE grave_id IN (SELECT g.id " & "FROM graves g JOIN lots l ON l.id=g.lot_id " &
+    "WHERE l.section_id=" & Str(iId) & ")")
+  Exec("DELETE FROM deeds WHERE lot_id IN (SELECT id FROM lots " & "WHERE section_id=" & Str(iId) & ")")
+  Exec("DELETE FROM graves WHERE lot_id IN (SELECT id FROM lots " & "WHERE section_id=" & Str(iId) & ")")
+  Exec("DELETE FROM lots WHERE section_id=" & Str(iId))
+  Exec("DELETE FROM sections WHERE id=" & Str(iId))
+  Exec("COMMIT")
+  Return ""
+Catch
+  Try Exec("ROLLBACK")
+  Return "Could not delete the section: " & Error.Text
+End
+
+Public Function DeleteLot(iId As Integer) As String
+  Exec("BEGIN")
+  Exec("DELETE FROM occupants WHERE grave_id IN (SELECT id FROM " & "graves WHERE lot_id=" & Str(iId) & ")")
+  Exec("DELETE FROM deeds WHERE lot_id=" & Str(iId))
+  Exec("DELETE FROM graves WHERE lot_id=" & Str(iId))
+  Exec("DELETE FROM lots WHERE id=" & Str(iId))
+  Exec("COMMIT")
+  Return ""
+Catch
+  Try Exec("ROLLBACK")
+  Return "Could not delete the lot: " & Error.Text
+End
+
+Public Function DeleteGrave(iId As Integer) As String
+  Exec("BEGIN")
+  Exec("DELETE FROM occupants WHERE grave_id=" & Str(iId))
+  Exec("DELETE FROM graves WHERE id=" & Str(iId))
+  Exec("COMMIT")
+  Return ""
+Catch
+  Try Exec("ROLLBACK")
+  Return "Could not delete the grave space: " & Error.Text
+End
+
+Public Function DeleteOccupant(iId As Integer) As String
+  Exec("DELETE FROM occupants WHERE id=" & Str(iId))
+  Return ""
+Catch
+  Return "Could not delete the occupant: " & Error.Text
+End
+
+Public Function DeleteDeed(iId As Integer) As String
+  Exec("DELETE FROM deeds WHERE id=" & Str(iId))
+  Return ""
+Catch
+  Return "Could not delete the deed: " & Error.Text
+End
+
+' ------------------------------------------------------------ CSV import
+Private Function FindOrCreateCemetery(sName As String, sTown As String, sState As String, sNotes As String) As Integer
+  Dim v As Variant = Scalar("SELECT id FROM cemeteries WHERE " & "name=" & Q(sName) & " COLLATE NOCASE ORDER BY id LIMIT 1")
+  If Not IsNull(v) Then Return CInt(Val(CStr(v)))
+  Dim c As New Collection
+  c["name"] = sName
+  c["town"] = sTown
+  c["state"] = sState
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveCemetery(c, ByRef sErr)
+End
+
+Private Function FindOrCreateSection(iCemeteryId As Integer, sName As String, sNotes As String) As Integer
+  Dim v As Variant = Scalar("SELECT id FROM sections WHERE " & "cemetery_id=" & Str(iCemeteryId) & " AND name=" &
+    Q(sName) & " COLLATE NOCASE ORDER BY id LIMIT 1")
+  If Not IsNull(v) Then Return CInt(Val(CStr(v)))
+  Dim c As New Collection
+  c["cemetery_id"] = iCemeteryId
+  c["name"] = sName
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveSection(c, ByRef sErr)
+End
+
+Private Function FindOrCreateLot(iSectionId As Integer, cRow As Collection) As Integer
+  Dim sLotNo As String = Trim(Logic.SVal(cRow, "lot_no"))
+  If sLotNo = "" Then sLotNo = "1"
+  Dim v As Variant = Scalar("SELECT id FROM lots WHERE section_id=" & Str(iSectionId) & " AND lot_no=" & Q(sLotNo) &
+    " COLLATE NOCASE ORDER BY id LIMIT 1")
+  If Not IsNull(v) Then
+    ' Fill in owner/deed details the lot does not have yet.
+    Dim iId As Integer = CInt(Val(CStr(v)))
+    If Trim(Logic.SVal(cRow, "owner_name")) <> "" Then
+      Exec("UPDATE lots SET owner_name=" & Q(Trim(Logic.SVal(cRow, "owner_name"))) &
+        " WHERE id=" & Str(iId) & " AND (owner_name IS NULL OR owner_name='')")
+    Endif
+    If Trim(Logic.SVal(cRow, "deed_no")) <> "" Then
+      Exec("UPDATE lots SET deed_no=" & Q(Trim(Logic.SVal(cRow, "deed_no"))) &
+        ", deed_date=" & Q(Logic.NormalizeDate(Logic.SVal(cRow, "deed_date"))) &
+        " WHERE id=" & Str(iId) & " AND (deed_no IS NULL OR deed_no='')")
+    Endif
+    Return iId
+  Endif
+  Dim c As New Collection
+  c["section_id"] = iSectionId
+  c["lot_no"] = sLotNo
+  c["owner_name"] = Trim(Logic.SVal(cRow, "owner_name"))
+  c["deed_no"] = Trim(Logic.SVal(cRow, "deed_no"))
+  c["deed_date"] = Logic.SVal(cRow, "deed_date")
+  Dim sErr As String
+  Dim fPrice As Float = Logic.ParseMoney( Logic.SVal(cRow, "price_paid"), ByRef sErr)
+  c["price_paid"] = fPrice
+  c["notes"] = Logic.SVal(cRow, "lot_notes")
+  Return SaveLot(c, ByRef sErr)
+End
+
+Private Function FindOrCreateGrave(iLotId As Integer, cRow As Collection, ByRef bCreated As Boolean) As Integer
+  bCreated = False
+  Dim sGraveNo As String = Trim(Logic.SVal(cRow, "grave_no"))
+  If sGraveNo = "" Then sGraveNo = "1"
+  Dim v As Variant = Scalar("SELECT id FROM graves WHERE lot_id=" & Str(iLotId) & " AND grave_no=" & Q(sGraveNo) &
+    " COLLATE NOCASE ORDER BY id LIMIT 1")
+  If Not IsNull(v) Then Return CInt(Val(CStr(v)))
+  Dim c As New Collection
+  c["lot_id"] = iLotId
+  c["grave_no"] = sGraveNo
+  c["row_no"] = Logic.IVal(cRow, "row_no")
+  c["col_no"] = Logic.IVal(cRow, "col_no")
+  Dim sStatus As String = Trim(Logic.SVal(cRow, "status"))
+  If sStatus = "" Then
+    ' A named occupant means the space is occupied.
+    If Trim(Logic.SVal(cRow, "last_name")) <> "" Or Trim(Logic.SVal(cRow, "first_name")) <> "" Then
+      sStatus = "Occupied"
+    Else
+      sStatus = "Unknown"
+    Endif
+  Endif
+  c["status"] = sStatus
+  c["marker_type"] = Trim(Logic.SVal(cRow, "marker_type"))
+  c["marker_condition"] = Trim(Logic.SVal(cRow, "marker_condition"))
+  c["photo_path"] = Trim(Logic.SVal(cRow, "photo_path"))
+  c["notes"] = Logic.SVal(cRow, "grave_notes")
+  Dim sErr As String
+  Dim iId As Integer = SaveGrave(c, ByRef sErr)
+  bCreated = iId > 0
+  Return iId
+End
+
+' Import parsed flat rows (Logic.ParseCsv). Missing cemetery /
+' section / lot / grave numbers get friendly defaults ("Imported
+' cemetery", "Main", lot 1, grave 1) so a simple name list still
+' lands somewhere sensible. Returns a summary Collection:
+' graves_created, occupants_added, deeds_added, skipped, warnings.
+Public Function ImportRows(aRows As Variant[], aWarnings As String[]) As Collection
+  Dim cSum As New Collection
+  Dim iGraves As Integer = 0, iOcc As Integer = 0
+  Dim iDeeds As Integer = 0, iSkipped As Integer = 0
+  Exec("BEGIN")
+  Dim i As Integer
+  For i = 0 To aRows.Count - 1
+    Dim cRow As Collection = aRows[i]
+    Dim sCem As String = Trim(Logic.SVal(cRow, "cemetery"))
+    If sCem = "" Then sCem = "Imported cemetery"
+    Dim sSec As String = Trim(Logic.SVal(cRow, "section"))
+    If sSec = "" Then sSec = "Main"
+    Dim iCem As Integer = FindOrCreateCemetery(sCem, Trim(Logic.SVal(cRow, "town")), Trim(Logic.SVal(cRow, "state")), Logic.SVal(cRow, "cemetery_notes"))
+    Dim iSec As Integer = FindOrCreateSection(iCem, sSec, Logic.SVal(cRow, "section_notes"))
+    Dim iLot As Integer = FindOrCreateLot(iSec, cRow)
+    If iLot <= 0 Then
+      iSkipped += 1
+      aWarnings.Add("Row " & Str(i + 2) & " was skipped: its lot " & "could not be created.")
+      Continue
+    Endif
+    ' Deed record, once per lot + deed number.
+    If Trim(Logic.SVal(cRow, "deed_no")) <> "" Or Trim(Logic.SVal(cRow, "owner_name")) <> "" Then
+      Dim vDeed As Variant = Scalar("SELECT id FROM deeds WHERE " & "lot_id=" & Str(iLot) & " AND deed_no=" & Q(Trim(Logic.SVal(cRow, "deed_no"))) &
+        " COLLATE NOCASE LIMIT 1")
+      If IsNull(vDeed) Then
+        Dim cDeed As New Collection
+        cDeed["lot_id"] = iLot
+        cDeed["owner_name"] = Trim(Logic.SVal(cRow, "owner_name"))
+        cDeed["deed_no"] = Trim(Logic.SVal(cRow, "deed_no"))
+        cDeed["deed_date"] = Logic.SVal(cRow, "deed_date")
+        Dim sPErr As String
+        cDeed["price_paid"] = Logic.ParseMoney( Logic.SVal(cRow, "price_paid"), ByRef sPErr)
+        cDeed["notes"] = ""
+        Dim sDErr As String
+        If SaveDeed(cDeed, ByRef sDErr) > 0 Then iDeeds += 1
+      Endif
+    Endif
+    Dim bCreated As Boolean
+    Dim iGrave As Integer = FindOrCreateGrave(iLot, cRow, ByRef bCreated)
+    If iGrave <= 0 Then
+      iSkipped += 1
+      aWarnings.Add("Row " & Str(i + 2) & " was skipped: its grave " & "space could not be created.")
+      Continue
+    Endif
+    If bCreated Then iGraves += 1
+    If Trim(Logic.SVal(cRow, "first_name")) <> "" Or Trim(Logic.SVal(cRow, "last_name")) <> "" Or Trim(Logic.SVal(cRow, "maiden_name")) <> "" Then
+      Dim cOcc As New Collection
+      cOcc["grave_id"] = iGrave
+      cOcc["first_name"] = Trim(Logic.SVal(cRow, "first_name"))
+      cOcc["middle_name"] = Trim(Logic.SVal(cRow, "middle_name"))
+      cOcc["last_name"] = Trim(Logic.SVal(cRow, "last_name"))
+      cOcc["maiden_name"] = Trim(Logic.SVal(cRow, "maiden_name"))
+      cOcc["birth_date"] = Logic.SVal(cRow, "birth_date")
+      cOcc["death_date"] = Logic.SVal(cRow, "death_date")
+      cOcc["burial_date"] = Logic.SVal(cRow, "burial_date")
+      cOcc["veteran"] = Logic.IVal(cRow, "veteran")
+      cOcc["branch"] = Trim(Logic.SVal(cRow, "branch"))
+      cOcc["notes"] = Logic.SVal(cRow, "notes")
+      Dim sOErr As String
+      If SaveOccupant(cOcc, ByRef sOErr) > 0 Then
+        iOcc += 1
+        Exec("UPDATE graves SET status='Occupied' WHERE id=" & Str(iGrave) & " AND status IN ('Unknown', 'Available')")
+      Else
+        iSkipped += 1
+        aWarnings.Add("Row " & Str(i + 2) & " occupant skipped: " & sOErr)
+      Endif
+    Endif
+  Next
+  Exec("COMMIT")
+  cSum["graves_created"] = iGraves
+  cSum["occupants_added"] = iOcc
+  cSum["deeds_added"] = iDeeds
+  cSum["skipped"] = iSkipped
+  Return cSum
+Catch
+  Try Exec("ROLLBACK")
+  Dim cBad As New Collection
+  cBad["graves_created"] = 0
+  cBad["occupants_added"] = 0
+  cBad["deeds_added"] = 0
+  cBad["skipped"] = aRows.Count
+  aWarnings.Add("Import stopped: " & Error.Text & " Nothing was changed; check the file and try again.")
+  Return cBad
+End
+
+' ------------------------------------------------------------------ demo
+' Seed the fictional demo cemetery. Refuses a database that already
+' has records, so demo data can never mix into real records.
+' 1 cemetery, 2 sections, 6 lots, 12 grave spaces (occupied,
+' reserved, available, unknown; poor markers), 6 occupants
+' (two veterans), 4 deeds. All names are invented.
+Public Function SeedDemo() As String
+  If CemeteryCount() > 0 Or OccupantCount() > 0 Then
+    Return "This database already has records, so demo records " & "were not added."
+  Endif
+  Dim sErr As String
+  Dim c As New Collection
+  c["name"] = "Pleasant Valley Cemetery (demo)"
+  c["town"] = "Exampleton"
+  c["state"] = "IL"
+  c["notes"] = "Fictional demo cemetery. Every name here is " & "invented - replace it with your own records in the real " &
+    "database (File > Open real database)."
+  Dim iCem As Integer = SaveCemetery(c, ByRef sErr)
+  If iCem = 0 Then Return sErr
+
+  Dim iNorth As Integer = AddSection(iCem, "North Hill", "Oldest part of the grounds, by the oak trees.")
+  Dim iSouth As Integer = AddSection(iCem, "South Meadow", "Newer section, rows laid out from the lane.")
+
+  ' North Hill lots 1-3, South Meadow lots 1-3.
+  Dim iL1 As Integer = AddLot(iNorth, "1", "Harold Miller", "D-101", "1962-04-10", 150, "")
+  Dim iL2 As Integer = AddLot(iNorth, "2", "Estate of Ruth Carter", "D-102", "1970-06-01", 200, "")
+  Dim iL3 As Integer = AddLot(iNorth, "3", "", "", "", 0, "Owner not yet traced.")
+  Dim iL4 As Integer = AddLot(iSouth, "1", "James Okafor", "D-201", "2005-09-15", 600, "")
+  Dim iL5 As Integer = AddLot(iSouth, "2", "Mary Lindqvist", "D-202", "2010-03-20", 650, "")
+  Dim iL6 As Integer = AddLot(iSouth, "3", "", "", "", 0, "")
+
+  AddDeed(iL1, "Harold Miller", "D-101", "1962-04-10", 150, "Recorded in the township book, page 44 (demo).")
+  AddDeed(iL2, "Estate of Ruth Carter", "D-102", "1970-06-01", 200, "")
+  AddDeed(iL4, "James Okafor", "D-201", "2005-09-15", 600, "")
+  AddDeed(iL5, "Mary Lindqvist", "D-202", "2010-03-20", 650, "")
+
+  ' North Hill map: rows 1-2, cols 1-4. South Meadow: rows 1-2.
+  Dim iG As Integer
+  iG = AddGrave(iL1, "1", 1, 1, "Occupied", "Upright stone", "Good", "")
+  AddOccupant(iG, "Harold", "J", "Miller", "", "1918-03-02", "1989-11-20", "1989-11-24", True, "Army", "Demo record. WWII veteran (fictional).")
+  iG = AddGrave(iL1, "2", 1, 2, "Occupied", "Upright stone", "Fair", "")
+  AddOccupant(iG, "Eleanor", "", "Miller", "Baker", "1921", "2004-01-15", "2004-01-19", False, "", "Birth year only on the stone (demo).")
+  iG = AddGrave(iL2, "1", 1, 3, "Occupied", "Slant marker", "Poor", "Marker leaning; needs resetting before winter (demo).")
+  AddOccupant(iG, "Ruth", "A", "Carter", "", "1905-07-30", "1970-05-12", "1970-05-15", False, "", "")
+  iG = AddGrave(iL2, "2", 1, 4, "Reserved", "None", "", "Reserved for the Carter family (demo).")
+  iG = AddGrave(iL3, "1", 2, 1, "Occupied", "Fieldstone", "Illegible", "Old fieldstone, inscription worn away (demo).")
+  AddOccupant(iG, "Samuel", "", "Whitaker", "", "1849", "1911-02", "", True, "Army", "Civil War veteran per county history (demo).")
+  iG = AddGrave(iL3, "2", 2, 2, "Unknown", "", "", "No marker found on the 2024 walk-through (demo).")
+
+  iG = AddGrave(iL4, "1", 1, 1, "Occupied", "Flat marker", "Good", "")
+  AddOccupant(iG, "Grace", "N", "Okafor", "", "1948-06-11", "2020-08-03", "2020-08-08", False, "", "")
+  iG = AddGrave(iL4, "2", 1, 2, "Reserved", "None", "", "")
+  iG = AddGrave(iL5, "1", 1, 3, "Occupied", "Upright stone", "Good", "")
+  AddOccupant(iG, "Erik", "", "Lindqvist", "", "1935-12-01", "2015-04-22", "2015-04-27", False, "", "")
+  iG = AddGrave(iL5, "2", 1, 4, "Available", "None", "", "")
+  iG = AddGrave(iL6, "1", 2, 1, "Available", "None", "", "")
+  iG = AddGrave(iL6, "2", 2, 2, "Available", "None", "", "")
+
+  SetMeta("demo", "1")
+  Return ""
+Catch
+  Return "Could not create the demo records: " & Error.Text
+End
+
+Private Function AddSection(iCemeteryId As Integer, sName As String, sNotes As String) As Integer
+  Dim c As New Collection
+  c["cemetery_id"] = iCemeteryId
+  c["name"] = sName
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveSection(c, ByRef sErr)
+End
+
+Private Function AddLot(iSectionId As Integer, sLotNo As String, sOwner As String, sDeedNo As String, sDeedDate As String, fPrice As Float, sNotes As String) As Integer
+  Dim c As New Collection
+  c["section_id"] = iSectionId
+  c["lot_no"] = sLotNo
+  c["owner_name"] = sOwner
+  c["deed_no"] = sDeedNo
+  c["deed_date"] = sDeedDate
+  c["price_paid"] = fPrice
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveLot(c, ByRef sErr)
+End
+
+Private Function AddDeed(iLotId As Integer, sOwner As String, sDeedNo As String, sDeedDate As String, fPrice As Float, sNotes As String) As Integer
+  Dim c As New Collection
+  c["lot_id"] = iLotId
+  c["owner_name"] = sOwner
+  c["deed_no"] = sDeedNo
+  c["deed_date"] = sDeedDate
+  c["price_paid"] = fPrice
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveDeed(c, ByRef sErr)
+End
+
+Private Function AddGrave(iLotId As Integer, sGraveNo As String, iRow As Integer, iCol As Integer, sStatus As String, sMarker As String, sCondition As String, sNotes As String) As Integer
+  Dim c As New Collection
+  c["lot_id"] = iLotId
+  c["grave_no"] = sGraveNo
+  c["row_no"] = iRow
+  c["col_no"] = iCol
+  c["status"] = sStatus
+  c["marker_type"] = sMarker
+  c["marker_condition"] = sCondition
+  c["photo_path"] = ""
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveGrave(c, ByRef sErr)
+End
+
+Private Function AddOccupant(iGraveId As Integer, sFirst As String, sMiddle As String, sLast As String, sMaiden As String, sBirth As String, sDeath As String, sBurial As String, bVeteran As Boolean, sBranch As String, sNotes As String) As Integer
+  Dim c As New Collection
+  c["grave_id"] = iGraveId
+  c["first_name"] = sFirst
+  c["middle_name"] = sMiddle
+  c["last_name"] = sLast
+  c["maiden_name"] = sMaiden
+  c["birth_date"] = sBirth
+  c["death_date"] = sDeath
+  c["burial_date"] = sBurial
+  c["veteran"] = IIf(bVeteran, 1, 0)
+  c["branch"] = sBranch
+  c["notes"] = sNotes
+  Dim sErr As String
+  Return SaveOccupant(c, ByRef sErr)
+End
+
+' ---------------------------------------------------------------- backup
+' Copy the database file to sDest. Returns "" or a friendly error.
+Public Function BackupTo(sDest As String) As String
+  If Exist(sDest) Then Kill sDest
+  Copy DbPath To sDest
+  Return ""
+Catch
+  Return "Could not write the backup: " & Error.Text
+End
+
+' Dated backup beside the database (or in sDir): returns the full
+' path written, or "" with sErr set. Never overwrites: a second
+' backup the same day gets -2, -3 ...
+Public Function DatedBackup(sDir As String, ByRef sErr As String) As String
+  sErr = ""
+  Dim sUseDir As String = sDir
+  If sUseDir = "" Then
+    Dim iPos As Integer = RInStr(DbPath, "/")
+    sUseDir = Left(DbPath, iPos - 1)
+  Endif
+  Dim sBase As String = Mid(DbPath, RInStr(DbPath, "/") + 1)
+  Dim aTaken As New String[]
+  Dim sFile As String
+  For Each sFile In Dir(sUseDir, "*.db")
+    aTaken.Add(sFile)
+  Next
+  Dim sName As String = Logic.BackupName(sBase, Format(Now, "yyyy-mm-dd"), aTaken)
+  Dim sDest As String = sUseDir &/ sName
+  sErr = BackupTo(sDest)
+  If sErr <> "" Then Return ""
+  Return sDest
+Catch
+  sErr = "Could not write the backup: " & Error.Text
+  Return ""
+End
